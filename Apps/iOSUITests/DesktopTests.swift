@@ -72,61 +72,64 @@ final class DesktopTests: XCTestCase {
         wait(1)
         shot("05-zoomed")
 
+        // Pinched back, so that what follows starts from the whole picture.
+        screen.pinch(withScale: 0.3, velocity: -2)
+        wait(0.5)
+
+        // On its side: a low keyboard over the picture, not the system's.
         ball.tap()
         wait(0.8)
         shot("06-panel")
-        // Phones start with a screen made for them; off and on again.
-        app.buttons["适配手机"].firstMatch.tap()
-        wait(3)
-        shot("07-own-screen")
-        at(0.2, 0.3).tap()
-        wait(0.5)
-        ball.tap()
-        wait(0.8)
-        app.buttons["适配手机"].firstMatch.tap()
-        wait(3)
-        at(0.2, 0.3).tap()
-        wait(1)
-        shot("08-fitted")
-        XCUIDevice.shared.orientation = .portrait
-        wait(5)
-        shot("09-fitted-portrait")
-
-        ball.tap()
-        wait(0.6)
-        shot("10-panel-portrait")
         app.buttons["键盘"].firstMatch.tap()
-        wait(1.5)
-        shot("11-keyboard")
-        app.typeText("hello")
-        wait(0.5)
-        for (tab, name) in [("快捷键", "12-shortcuts"), ("电脑键盘", "13-full")] {
-            app.buttons["keyboardTab"].tap()
-            if !app.buttons[tab].waitForExistence(timeout: 2) { shot("error-menu"); app.buttons["keyboardTab"].tap() }
-            XCTAssert(app.buttons[tab].waitForExistence(timeout: 2))
-            app.buttons[tab].tap()
-            wait(1)
-            shot(name)
-        }
-        app.buttons["收起键盘"].tap()
-        wait(1)
-        shot("14-after-keyboard")
+        XCTAssert(close.waitForExistence(timeout: 3))
+        wait(0.8)
+        shot("07-low-keyboard")
+        XCTAssertGreaterThan(app.buttons["esc"].frame.minY, screen.frame.height * 0.55, "more than half of the picture stays free")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        for key in ["h", "i", "切换电脑输入法"] { app.buttons[key].firstMatch.tap() }
+        pick("快捷键")
+        shot("08-low-shortcuts")
+        app.buttons["复制"].firstMatch.tap()
+        pick("输入法")
+        wait(0.6)
+        shot("09-system-keyboard")
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        pick("电脑键盘")
+        XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        close.tap()
+        wait(0.6)
 
-        // Turned over and back quickly: the computer's screen must end up as it was.
-        XCUIDevice.shared.orientation = .landscapeLeft
-        wait(4)
-        shot("15-fitted-landscape")
+        // Upright the picture is as tall as the phone and is moved sideways.
+        XCUIDevice.shared.orientation = .portrait
+        wait(2.5)
+        shot("10-upright")
+        at(0.8, 0.5).press(forDuration: 0.02, thenDragTo: at(0.2, 0.51))
+        wait(1.5)
+        shot("11-upright-moved")
+        at(0.5, 0.6).press(forDuration: 0.02, thenDragTo: at(0.51, 0.35))
+        wait(1.5)
+        screen.pinch(withScale: 0.2, velocity: -2)
+        wait(0.8)
+        shot("12-upright-whole")
+        screen.pinch(withScale: 5, velocity: 3)
+        wait(0.8)
         ball.tap()
         wait(0.6)
-        shot("16-panel-landscape")
-        at(0.2, 0.5).tap()
-        XCUIDevice.shared.orientation = .portrait
+        shot("13-panel-upright")
+        app.buttons["键盘"].firstMatch.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 3), "upright the system's keyboard has room")
+        app.typeText("hello")
         wait(0.8)
+        shot("14-keyboard-upright")
+        pick("电脑键盘")
+        wait(0.5)
+        shot("15-full-upright")
+        // Turned while open: each way of holding the phone has its own keyboard.
         XCUIDevice.shared.orientation = .landscapeLeft
-        wait(0.8)
-        XCUIDevice.shared.orientation = .portrait
-        wait(4)
-        shot("17-turned-back")
+        wait(2.5)
+        shot("16-turned-with-keyboard")
+        close.tap()
+        wait(0.6)
 
         ball.tap()
         wait(0.8)
@@ -134,6 +137,62 @@ final class DesktopTests: XCTestCase {
         XCTAssert(ball.waitForNonExistence(timeout: 5))
         wait(1.5)
         shot("18-back")
+    }
+
+    private func pick(_ tab: String) {
+        app.buttons["keyboardTab"].tap()
+        if !app.buttons[tab].waitForExistence(timeout: 2) { app.buttons["keyboardTab"].tap() }
+        XCTAssert(app.buttons[tab].waitForExistence(timeout: 2))
+        app.buttons[tab].tap()
+        wait(0.8)
+    }
+
+    /// Changes the displays of the computer the host runs on, and blacks them out.
+    func testScreens() throws {
+        app.launch()
+        XCTAssert(app.buttons["add"].waitForExistence(timeout: 20))
+        app.open(URL(string: environment["KADA_LINK"]!)!)
+        let enter = app.buttons["enter"], ball = app.buttons["ball"]
+        XCTAssert(enter.waitForExistence(timeout: 15))
+        XCTAssert(enter.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        // Chosen before entering.
+        XCTAssert(app.buttons["隐私屏"].waitForExistence(timeout: 5))
+        app.buttons["隐私屏"].tap()
+        wait(0.5)
+        shot("30-shield-chosen")
+        enter.tap()
+        XCTAssert(ball.waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '隐私屏已打开'")).firstMatch.waitForExistence(timeout: 10))
+        wait(1.5)
+        shot("31-shielded")
+
+        ball.tap()
+        wait(0.8)
+        app.buttons["虚拟屏幕"].firstMatch.tap()
+        wait(4)
+        shot("32-virtual")
+        let extend = app.buttons["当扩展屏"]
+        for _ in 0..<4 where !extend.isHittable { app.scrollViews.firstMatch.swipeUp(velocity: .slow); wait(0.4) }
+        extend.tap()
+        wait(4)
+        shot("33-extended")
+        let own = app.buttons.containing(NSPredicate(format: "label CONTAINS '主屏'")).firstMatch
+        XCTAssert(own.waitForExistence(timeout: 5), "both displays are listed")
+        for _ in 0..<4 where !own.isHittable { app.scrollViews.firstMatch.swipeDown(velocity: .slow); wait(0.4) }
+        own.tap()
+        wait(2.5)
+        shot("34-own-again")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        wait(0.6)
+        ball.tap()
+        wait(0.8)
+        app.buttons["隐私屏"].firstMatch.tap()
+        wait(1.5)
+        shot("35-unshielded")
+        app.buttons["disconnect"].tap()
+        XCTAssert(ball.waitForNonExistence(timeout: 5))
+        wait(1.5)
+        shot("36-back")
     }
 
     func testLinkAndFiles() throws {

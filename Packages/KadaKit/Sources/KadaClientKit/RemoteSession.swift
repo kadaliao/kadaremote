@@ -38,6 +38,8 @@ public final class RemoteSession {
     public private(set) var cursorShape: CursorShape?
     public private(set) var cursorImage: CGImage?
     public private(set) var screenLocked = false
+    /// The computer has blacked out its own displays.
+    public private(set) var shielded = false
     /// Problems worth a short banner; cleared by the view.
     public var notice: String?
     public private(set) var viewOnly = false
@@ -196,6 +198,7 @@ public final class RemoteSession {
 
     private func dropped() {
         route = nil
+        shielded = false
         control?.close()
         control = nil
         media?.stop()
@@ -248,6 +251,9 @@ public final class RemoteSession {
         case .textFocus(let on): onTextFocus?(on)
         case .slideGrabbed: onSlideGrabbed?()
         case .route(let new): route = new
+        case .shielded(let on):
+            if !on, shielded, preferences.shield == true, wantsStream { notice = "有人在电脑上结束了隐私屏，电脑已经锁定。" }
+            shielded = on
         case .clipboard(let kind): onClipboard?(kind, attachment)
         case .failed(let why):
             notice = why
@@ -283,6 +289,7 @@ public final class RemoteSession {
         media = nil
         audio.stop()
         control?.send(.stopSession)
+        shielded = false
         stream = .off
         videoSize = .zero
     }
@@ -338,6 +345,18 @@ public final class RemoteSession {
         if new.audio, stream == .live { audio.start() }
         if wantsStream, new.stream(viewOnly: viewOnly) != old.stream(viewOnly: viewOnly) {
             control?.send(.updateSettings(new.stream(viewOnly: viewOnly)))
+        }
+    }
+
+    public func setShield(_ on: Bool) {
+        if on, preferences.shield == true, !shielded, wantsStream {
+            // Someone at the computer ended it: ask as if for the first time.
+            var off = preferences.stream(viewOnly: viewOnly)
+            off.shield = nil
+            control?.send(.updateSettings(off))
+            control?.send(.updateSettings(preferences.stream(viewOnly: viewOnly)))
+        } else {
+            change { $0.shield = on }
         }
     }
 

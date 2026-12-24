@@ -170,7 +170,7 @@ struct DevicePage: View {
                     showsFiles = true
                 }
                 tile("观看模式", "play.rectangle") { enter(viewOnly: true) }
-                tile("跟随窗口大小", "arrow.up.left.and.arrow.down.right.rectangle", active: session.preferences.fits()) { session.change { $0.fit = !$0.fits() } }
+                tile("跟随窗口大小", "arrow.up.left.and.arrow.down.right.rectangle", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }
             }
             .padding(.vertical, 6).disabled(!ready).opacity(ready ? 1 : 0.45)
         }

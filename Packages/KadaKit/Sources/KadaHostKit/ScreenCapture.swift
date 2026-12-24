@@ -113,7 +113,10 @@ final class ScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         for attempt in 0..<20 {
             let filter = try? await limited(1.5) { () -> SCContentFilter? in
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                return content.displays.first { $0.displayID == display }.map { SCContentFilter(display: $0, excludingWindows: []) }
+                let covers = PrivacyShield.windows, hidden = content.windows.filter { covers.contains($0.windowID) }
+                // Covers that are just coming up are waited for, or the viewer would see only them.
+                guard hidden.count == covers.count || attempt > 8 else { return nil }
+                return content.displays.first { $0.displayID == display }.map { SCContentFilter(display: $0, excludingWindows: hidden) }
             }
             if let filter = filter ?? nil { return filter }
             guard CGDisplayIsActive(display) != 0, wanted() else { throw HostError("显示器已经断开") }

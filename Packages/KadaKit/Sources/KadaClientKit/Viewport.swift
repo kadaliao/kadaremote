@@ -11,6 +11,9 @@ public struct Viewport: Sendable, Equatable {
     /// Size of the remote display in its own points.
     public var content = CGSize.zero { didSet { if content != oldValue { zoom = 1; offset = .zero; clamp() } } }
     public private(set) var zoom: CGFloat = 1
+    /// Zoom 1 fills the area and what doesn't fit is reached by moving the picture;
+    /// otherwise zoom 1 shows all of it.
+    public var fills = false { didSet { if fills != oldValue { reset() } } }
     /// Displacement of the picture's centre from the centre of `area`.
     private var offset = CGPoint.zero
 
@@ -19,12 +22,19 @@ public struct Viewport: Sendable, Equatable {
     public init() {}
 
     /// View points per remote point at zoom 1.
-    private var fit: CGFloat {
+    private var base: CGFloat {
         guard content.width > 0, content.height > 0, area.width > 0, area.height > 0 else { return 1 }
-        return min(area.width / content.width, area.height / content.height)
+        let x = area.width / content.width, y = area.height / content.height
+        return fills ? max(x, y) : min(x, y)
     }
 
-    public var scale: CGFloat { fit * zoom }
+    /// The zoom at which the whole picture is visible.
+    private var minZoom: CGFloat {
+        guard fills, content.width > 0, content.height > 0, area.width > 0, area.height > 0 else { return 1 }
+        return min(area.width / content.width, area.height / content.height) / base
+    }
+
+    public var scale: CGFloat { base * zoom }
     public var isZoomed: Bool { zoom > 1.01 }
     private var size: CGSize { CGSize(width: content.width * scale, height: content.height * scale) }
     private var visible: CGRect { CGRect(x: area.minX, y: area.minY, width: area.width, height: max(1, area.height - covered)) }
@@ -60,7 +70,7 @@ public struct Viewport: Sendable, Equatable {
 
     /// Zooms while the content under `anchor` stays put.
     public mutating func zoom(by factor: CGFloat, at anchor: CGPoint) {
-        let before = frame, new = min(max(zoom * factor, 1), Self.maxZoom), ratio = new / zoom
+        let before = frame, new = min(max(zoom * factor, minZoom), Self.maxZoom), ratio = new / zoom
         guard ratio != 1, before.width > 0 else { return }
         zoom = new
         offset.x = anchor.x + (before.midX - anchor.x) * ratio - area.midX
@@ -72,6 +82,12 @@ public struct Viewport: Sendable, Equatable {
         zoom = 1
         offset = .zero
         clamp()
+    }
+
+    /// Puts a remote position in the middle, as far as the edges allow.
+    public mutating func center(on u: UnitPoint2D) {
+        let p = point(at: u)
+        pan(by: CGPoint(x: visible.midX - p.x, y: visible.midY - p.y))
     }
 
     /// Moves just enough to bring a remote position `margin` points inside the visible part.
@@ -92,5 +108,34 @@ public struct Viewport: Sendable, Equatable {
         f.origin.x = s.width <= v.width ? v.midX - s.width / 2 : min(max(f.origin.x, v.maxX - s.width), v.minX)
         f.origin.y = s.height <= v.height ? v.midY - s.height / 2 : min(max(f.origin.y, v.maxY - s.height), v.minY)
         offset = CGPoint(x: f.midX - area.midX, y: f.midY - area.midY)
+    }
+}
+
+/// One finger pushing what is under it. The picture moves where it can; a slide in a
+/// direction where it can't belongs to the content, which then keeps it to the end.
+public struct PicturePush: Sendable, Equatable {
+    public enum Owner: Sendable, Equatable { case undecided, picture, content }
+    public private(set) var owner = Owner.undecided
+    private var moved = CGPoint.zero
+    private var spilled = CGPoint.zero
+
+    public init() {}
+
+    /// Moves the picture by what it can take and returns what the content gets.
+    public mutating func slide(by d: CGPoint, in viewport: inout Viewport) -> CGPoint {
+        if owner == .content { return d }
+        let rest = viewport.pan(by: d)
+        guard owner == .undecided else { return .zero }
+        spilled.x += rest.x
+        spilled.y += rest.y
+        moved.x += d.x - rest.x
+        moved.y += d.y - rest.y
+        let away = hypot(spilled.x, spilled.y), panned = hypot(moved.x, moved.y)
+        if away > 10, away > panned {
+            owner = .content
+            return spilled
+        }
+        if panned > 10 { owner = .picture }
+        return .zero
     }
 }

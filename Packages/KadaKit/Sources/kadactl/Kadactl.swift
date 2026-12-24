@@ -7,8 +7,9 @@ let usage = """
 kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--dry-run] [--dir PATH]
     在前台运行被控端，打印配对码。
 kadactl probe ADDRESS [--port N] [--code CODE] [--seconds N] [--loss PERCENT] [--quality saver|standard|high|original]
-              [--fit WxH] [--fps N] [--shot FILE] [--wiggle] [--rotate] [--dir PATH]
+              [--fit WxH] [--virtual WxH[+]] [--shield] [--lock] [--then main|physical|WxH[+]] [--action NAME] [--fps N] [--shot FILE] [--wiggle] [--rotate] [--dir PATH]
     以控制端身份连接，测量帧率、延迟和丢包恢复。--loss 会随机丢弃收到的包。
+    --virtual 的尺寸后面加 + 是扩展屏；--then 在中途换一块屏幕；--shield 打开隐私屏。
 kadactl touch X Y [X Y …] [--pid N] [--reach POINTS]
     说明手指点在、滑过这些位置时会发生什么，不会真的点。
 kadactl status
@@ -71,7 +72,8 @@ kadactl status
     let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? URL.temporaryDirectory.appending(path: "kadactl-probe")
     let store = DeviceStore(directory: directory)
     let device = store.add(SavedDevice(name: address, addresses: [address], port: port))
-    store.update(device.id) { $0.preferences.quality = quality; $0.preferences.fps = fps }
+    let shield = flag("--shield"), lock = flag("--lock"), wanted = option("--virtual").flatMap(virtualDisplay), then = option("--then")
+    store.update(device.id) { $0.preferences.quality = quality; $0.preferences.fps = fps; $0.preferences.shield = shield; $0.preferences.lockAfter = lock }
     let session = RemoteSession(device: store.device(device.id)!, store: store, identity: try .loadOrCreate(in: directory),
                                 me: .init(name: "kadactl", model: Machine.model), code: code)
     if flag("--audio") {
@@ -93,7 +95,7 @@ kadactl status
     session.onClipboard = { kind, data in print("收到剪贴板 \(kind) \(kind == .text ? String(decoding: data, as: UTF8.self) : "\(data.count) 字节")") }
     let began = MonoClock.micros()
     func ms() -> Int { Int((MonoClock.micros() - began) / 1000) }
-    session.enterDesktop(selection: fit.map { .fitted(width: $0[0], height: $0[1]) } ?? .main)
+    session.enterDesktop(selection: fit.map { .fitted(width: $0[0], height: $0[1]) } ?? wanted ?? .main)
     while session.stream != .live {
         if case .needsCode(let left) = session.link { print("需要配对码（剩余 \(left ?? 5) 次）"); exit(2) }
         if case .failed(let why) = session.link { print("失败：\(why)"); exit(1) }
@@ -101,7 +103,7 @@ kadactl status
         if ms() > 20_000 { print("20 秒内没有画面 link=\(session.link) stream=\(session.stream)"); exit(1) }
         try await Task.sleep(for: .milliseconds(5))
     }
-    print("首帧 \(ms())ms  \(Int(session.videoSize.width))x\(Int(session.videoSize.height))  显示器 \(session.displays.map { "\($0.name) \($0.width)x\($0.height)" })")
+    print("首帧 \(ms())ms  \(Int(session.videoSize.width))x\(Int(session.videoSize.height))  显示器 \(describe(session.displays, session.currentDisplay))  隐私屏 \(session.shielded)")
     if let text = option("--clip") { session.sendClipboard(.text, Data(text.utf8)) }
     // --refit 1046x320,1046x562: ask for these sizes in quick succession, half a second apart.
     let every = option("--every").flatMap(Double.init) ?? 0.5
@@ -110,6 +112,10 @@ kadactl status
             session.show(.fitted(width: s[0], height: s[1]))
             try await Task.sleep(for: .seconds(every))
         }
+    }
+    if let action = option("--action").flatMap(SystemAction.init) {
+        try await Task.sleep(for: .seconds(1))
+        session.perform(action)
     }
     var angle = 0.0
     let end = MonoClock.micros() + UInt64(seconds * 1e6), rotate = flag("--rotate")
@@ -120,6 +126,13 @@ kadactl status
             rotated = true
             print("旋转")
             session.show(.fitted(width: fit[1], height: fit[0]))
+        }
+        if let then, !rotated, MonoClock.micros() > end - UInt64(seconds * 5e5) {
+            rotated = true
+            let physical = session.displays.first { !$0.isVirtual }.map { DisplaySelection.physical($0.id) }
+            session.show(then == "physical" ? physical ?? .main : virtualDisplay(then) ?? .main)
+            try await Task.sleep(for: .seconds(2.5))
+            print("换成 \(then)：\(describe(session.displays, session.currentDisplay))")
         }
         if wiggle { angle += 0.15; session.send(.move(UnitPoint2D(x: 0.5 + 0.1 * cos(angle), y: 0.5 + 0.1 * sin(angle)))) }
         if session.stats != last {
@@ -143,10 +156,21 @@ kadactl status
         }
     }
     if let shot { try save(shot) }
+    if let notice = session.notice { print("提示：\(notice)") }
     print("光标 \(session.cursorShape.map { "\($0.width)x\($0.height)" } ?? "无")，电脑 \(session.info?.name ?? "?")，应用 \(session.apps.count) 个")
     session.close()
     try await Task.sleep(for: .milliseconds(600))
     exit(0)
+}
+
+/// `1440x900` or, standing beside the others, `1440x900+`.
+func virtualDisplay(_ text: String) -> DisplaySelection? {
+    let n = text.filter { $0 != "+" }.split(separator: "x").compactMap { Int($0) }
+    return n.count == 2 ? .virtual(width: n[0], height: n[1], extends: text.hasSuffix("+")) : nil
+}
+
+func describe(_ displays: [DisplayInfo], _ current: UInt32) -> String {
+    displays.map { "\($0.id == current ? "▶" : "")\($0.name) \($0.width)x\($0.height)\($0.isMain ? " 主屏" : "")" }.joined(separator: "，")
 }
 
 func activeDisplays() -> [(id: CGDirectDisplayID, bounds: CGRect, main: Bool)] {

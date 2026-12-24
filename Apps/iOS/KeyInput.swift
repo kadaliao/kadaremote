@@ -6,10 +6,7 @@ import UIKit
 /// method and dictation works. Text leaves as soon as it is committed.
 final class KeyInputView: UITextView, UITextViewDelegate {
     private let model: DesktopModel
-    private var shown: DesktopModel.KeyboardTab?
-    private lazy var bar = HostedInput(KeyboardBar(model: model), height: 46)
-    private lazy var shortcuts = HostedInput(ShortcutPad(model: model), height: 232)
-    private lazy var full = HostedInput(FullKeyboard(model: model), height: 252)
+    private lazy var bar = HostedInput(KeyboardBar(model: model), height: KeyboardBar.height)
 
     init(model: DesktopModel) {
         self.model = model
@@ -27,30 +24,16 @@ final class KeyInputView: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func tabChanged(_ tab: DesktopModel.KeyboardTab?) {
-        guard tab != shown else { return }
-        let was = shown
-        shown = tab
-        guard tab != nil else {
-            text = ""
-            resignFirstResponder()
-            superview?.becomeFirstResponder()
-            return
-        }
-        if was == nil { becomeFirstResponder() } else { reloadInputViews() }
+    func show(_ on: Bool) {
+        guard on != isFirstResponder else { return }
+        if on { becomeFirstResponder(); return }
+        text = ""
+        resignFirstResponder()
+        // Keys of a hardware keyboard go there.
+        superview?.becomeFirstResponder()
     }
 
     override var inputAccessoryView: UIView? { get { bar } set {} }
-    override var inputView: UIView? {
-        get {
-            switch shown {
-            case .shortcuts: shortcuts
-            case .full: full
-            default: nil
-            }
-        }
-        set {}
-    }
 
     // Reported as non-empty, so holding delete keeps repeating.
     override var hasText: Bool { true }
@@ -73,7 +56,7 @@ final class KeyInputView: UITextView, UITextViewDelegate {
 
     /// The system took the keyboard away, for example with its own dismiss key.
     func textViewDidEndEditing(_ textView: UITextView) {
-        if model.keyboard != nil, window != nil { model.openKeyboard(nil) }
+        if model.keyboard == .text, window != nil { model.closeKeyboard() }
     }
 
     // With a hardware keyboard attached, special keys and shortcuts go through raw.
@@ -97,7 +80,7 @@ final class KeyInputView: UITextView, UITextViewDelegate {
     }
 }
 
-/// SwiftUI content with a fixed height, usable as a keyboard or accessory bar.
+/// SwiftUI content with a fixed height, usable as an accessory bar.
 final class HostedInput: UIInputView {
     private let host: UIViewController
     private let height: CGFloat

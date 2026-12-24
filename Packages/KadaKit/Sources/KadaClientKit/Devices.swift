@@ -67,9 +67,42 @@ public enum FittedText: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
-    public func selection(for area: CGSize, phone: Bool) -> DisplaySelection {
+    public func size(for area: CGSize, phone: Bool) -> (width: Int, height: Int) {
         let k = max(scale(phone: phone), FittedLimits.shortSide / max(1, min(area.width, area.height)))
-        return .fitted(width: Int((area.width * k).rounded()) & ~1, height: Int((area.height * k).rounded()) & ~1)
+        return (Int((area.width * k).rounded()) & ~1, Int((area.height * k).rounded()) & ~1)
+    }
+}
+
+/// How large a virtual display is.
+public enum VirtualSize: String, Codable, Sendable, CaseIterable, Identifiable {
+    /// The shape of the device in the user's hand; `FittedText` sets how much fits on it.
+    case device
+    case compact, desktop, large
+    /// The device held upright, for pages that are read rather than worked on.
+    case upright
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .device: "适配这台设备"
+        case .compact: "1440×900"
+        case .desktop: "1920×1080"
+        case .large: "2560×1440"
+        case .upright: "竖屏"
+        }
+    }
+
+    /// Follows the device, so the text size can be chosen.
+    public var isShaped: Bool { self == .device || self == .upright }
+
+    public func points(for area: CGSize, text: FittedText, phone: Bool) -> (width: Int, height: Int) {
+        switch self {
+        case .device: text.size(for: area, phone: phone)
+        case .upright: text.size(for: CGSize(width: min(area.width, area.height), height: max(area.width, area.height)), phone: phone)
+        case .compact: (1440, 900)
+        case .desktop: (1920, 1080)
+        case .large: (2560, 1440)
+        }
     }
 }
 
@@ -77,17 +110,30 @@ public struct DevicePreferences: Codable, Sendable, Equatable {
     public var quality = QualityLevel.high
     public var fps = 60
     public var audio = true
-    /// Open on a display made to fit this device instead of the computer's own.
-    /// nil until someone chooses: phones fit, larger screens don't.
+    /// Open on a virtual display instead of the computer's own. nil until someone chooses.
     public var fit: Bool?
     public var fittedText = FittedText.medium
+    // Optional because devices saved before 0.3 don't have them.
+    public var virtualSize: VirtualSize?
+    /// The virtual display stands beside the computer's own instead of replacing them.
+    public var extends: Bool?
+    /// Black out the computer's own displays while connected.
+    public var shield: Bool?
+    public var lockAfter: Bool?
 
     public init() {}
 
-    public func fits(phone: Bool = false) -> Bool { fit ?? phone }
+    public var usesVirtual: Bool { fit ?? false }
+
+    /// `modern` hosts know virtual displays that stand beside the others.
+    public func virtualDisplay(for area: CGSize, phone: Bool, modern: Bool) -> DisplaySelection {
+        let (w, h) = (virtualSize ?? .device).points(for: area, text: fittedText, phone: phone)
+        return modern ? .virtual(width: w, height: h, extends: extends ?? false) : .fitted(width: w, height: h)
+    }
 
     public func stream(viewOnly: Bool) -> StreamSettings {
-        StreamSettings(maxDimension: quality.maxDimension, fps: quality == .saver ? min(fps, 30) : fps, maxKbps: quality.maxKbps, audio: audio, viewOnly: viewOnly)
+        StreamSettings(maxDimension: quality.maxDimension, fps: quality == .saver ? min(fps, 30) : fps, maxKbps: quality.maxKbps, audio: audio, viewOnly: viewOnly,
+                       shield: shield == true ? true : nil, lockAfter: shield == true ? lockAfter ?? true : nil)
     }
 }
 

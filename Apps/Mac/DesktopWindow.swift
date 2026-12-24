@@ -50,7 +50,7 @@ final class MacDesktop {
         viewport.area = area
         if !started {
             started = true
-            isFitted = session.preferences.fits()
+            isFitted = session.preferences.usesVirtual
             fittedArea = area.size
             session.enterDesktop(viewOnly: viewOnly, selection: isFitted ? fittedSelection : .main)
         } else if isFitted {
@@ -66,7 +66,10 @@ final class MacDesktop {
         }
     }
 
-    private var fittedSelection: DisplaySelection { session.preferences.fittedText.selection(for: viewport.area.size, phone: false) }
+    private var fittedSelection: DisplaySelection {
+        let (w, h) = session.preferences.fittedText.size(for: viewport.area.size, phone: false)
+        return .fitted(width: w, height: h)
+    }
 
     func setFitted(_ on: Bool) {
         isFitted = on
@@ -225,6 +228,13 @@ private struct DesktopToolbar: ToolbarContent {
                 }
                 Toggle("播放对方的声音", isOn: Binding(get: { session.preferences.audio }, set: { a in session.change { $0.audio = a } }))
                 Divider()
+                if session.info?.screens == true {
+                    Toggle("隐私屏：对方的显示器变黑", isOn: Binding(get: { session.shielded }, set: { session.setShield($0) }))
+                    if session.preferences.shield == true {
+                        Toggle("断开后锁定对方", isOn: Binding(get: { session.preferences.lockAfter ?? true }, set: { on in session.change { $0.lockAfter = on } }))
+                    }
+                    Divider()
+                }
                 Toggle("仅观看", isOn: Binding(get: { session.viewOnly }, set: { session.setViewOnly($0) }))
                 Toggle("同步剪贴板", isOn: $model.syncsClipboard)
                 Divider()

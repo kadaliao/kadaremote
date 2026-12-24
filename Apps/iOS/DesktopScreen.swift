@@ -19,10 +19,12 @@ struct DesktopScreen: View {
             if session.stream == .starting || session.videoSize == .zero { opening }
             if session.stream == .interrupted { reconnecting }
             if model.pointerMode == .pointer, model.showsMouseButtons, model.keyboard == nil { MouseButtons(model: model) }
+            if model.keyboard == .full || model.keyboard == .shortcuts { OwnKeyboard(model: model).transition(.move(edge: .bottom)) }
             ControlOverlay(model: model, close: leave)
             if let toast = model.toast { banner(toast, symbol: nil) }
             if session.screenLocked, session.stream == .live, model.keyboard == nil, !model.panelOpen { lockedHint }
         }
+        .animation(.snappy(duration: 0.2), value: model.keyboard)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
@@ -40,13 +42,14 @@ struct DesktopScreen: View {
             guard let old, let new, old.kind != new.kind else { return }
             model.say(new.kind == .relay ? "直连断了，改走中转" : "已经打通直连")
         }
-        .onChange(of: session.stream) { _, new in if new == .live { model.checkFitted() } }
+        .onChange(of: session.stream) { _, new in if new == .live { model.checkDisplay() } }
+        .onChange(of: session.shielded) { _, on in if on { model.say("隐私屏已打开，电脑的显示器是黑的") } }
         .onChange(of: phase) { _, new in if new == .active { session.resume() } }
         .onChange(of: session.link) { _, new in if case .needsCode = new { leave() } }
     }
 
     private func leave() {
-        model.openKeyboard(nil)
+        model.closeKeyboard()
         model.leave()
         close()
     }
@@ -78,7 +81,7 @@ struct DesktopScreen: View {
         Button {
             // Wakes the login screen and puts the caret in its password field.
             session.perform(.wakeDisplay)
-            model.openKeyboard(.text)
+            model.openKeyboard()
         } label: {
             HStack(spacing: 8) { Image(systemName: "lock.fill"); Text("电脑已锁屏，点这里输入密码解锁") }
                 .font(.subheadline.weight(.medium)).foregroundStyle(.white)
@@ -227,7 +230,7 @@ struct ControlPanel: View {
                             HStack { Text("光标速度").font(.subheadline); Slider(value: $model.pointerSpeed, in: 0.5...2.5) }
                             Toggle("显示鼠标按键", isOn: $model.showsMouseButtons).font(.subheadline)
                         } else {
-                            Text("点哪里就按哪里，滑动推着内容走，滑块和窗口标题栏直接拖。长按是右键，长按后拖动可以选文字、搬东西。").font(.caption).foregroundStyle(.secondary)
+                            Text("点哪里就按哪里，滑动推着内容走，滑块和窗口标题栏直接拖。竖着拿时左右滑是移动画面，捏合可以看全貌。长按是右键，长按后拖动可以选文字、搬东西。").font(.caption).foregroundStyle(.secondary)
                             Toggle("点输入框时自动弹出键盘", isOn: $model.keyboardFollowsTaps).font(.subheadline)
                         }
                     }
@@ -274,14 +277,15 @@ struct ControlPanel: View {
 
     private var quickActions: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 4) {
-            tile("键盘", "keyboard") { model.openKeyboard(.text) }
+            tile("键盘", "keyboard") { model.openKeyboard() }
             if session.info?.canCreateDisplay != false {
-                tile(model.isPhone ? "适配手机" : "适配屏幕", "arrow.up.left.and.arrow.down.right.rectangle", active: model.isFitted) { model.setFitted(!model.isFitted) }
+                tile("虚拟屏幕", "rectangle.dashed", active: model.isVirtual) { model.setVirtual(!model.isVirtual) }
             }
+            if model.hasScreenChoices { tile("隐私屏", session.shielded ? "eye.slash.fill" : "eye.slash", active: session.shielded) { session.setShield(!session.shielded) } }
             tile("显示桌面", "menubar.dock.rectangle") { session.perform(.showDesktop) }
             tile("调度中心", "rectangle.3.group") { session.perform(.missionControl) }
             tile("启动台", "square.grid.3x3") { session.perform(.launchpad) }
-            tile("聚焦搜索", "magnifyingglass") { session.perform(.spotlight); model.openKeyboard(.text) }
+            tile("聚焦搜索", "magnifyingglass") { session.perform(.spotlight); model.openKeyboard() }
             if model.isPhone { tile("旋转", "rotate.right") { rotate() } }
             if PictureInPicture.isSupported { tile("小窗", "pip.enter") { model.pip.start(); model.panelOpen = false } }
             tile("锁屏", "lock") { session.perform(.lockScreen); model.panelOpen = false }
@@ -306,29 +310,14 @@ struct ControlPanel: View {
     }
 
     @ViewBuilder private var screens: some View {
-        if session.info?.canCreateDisplay != false {
-            Toggle(isOn: Binding(get: { model.isFitted }, set: { model.setFitted($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.isPhone ? "适配手机屏幕" : "适配这块屏幕").font(.subheadline)
-                    Text("电脑换成和这里一样形状的屏幕，横竖屏都铺满。断开后恢复原样。").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("fitToggle")
-            if model.isFitted {
-                Picker("文字大小", selection: Binding(get: { session.preferences.fittedText }, set: { model.setFittedText($0) })) {
-                    ForEach(FittedText.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            }
-        }
-        let physical = session.displays.filter { !$0.isVirtual }
-        if !model.isFitted, physical.count > 1 {
-            ForEach(physical) { d in
+        if session.displays.count > 1 {
+            ForEach(session.displays) { d in
                 Button { model.show(d) } label: {
                     HStack {
-                        Image(systemName: "display")
+                        Image(systemName: d.isVirtual ? "rectangle.dashed" : "display").frame(width: 24)
                         Text(d.name).lineLimit(1)
-                        Text("\(d.width)×\(d.height)").foregroundStyle(.secondary)
+                        Text(verbatim: "\(d.width)×\(d.height)").foregroundStyle(.secondary)
+                        if d.isMain { Text("主屏").font(.caption2).padding(.horizontal, 5).padding(.vertical, 2).background(.quaternary, in: .capsule) }
                         Spacer()
                         if d.id == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
@@ -336,6 +325,61 @@ struct ControlPanel: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+        if session.info?.canCreateDisplay != false {
+            Toggle(isOn: Binding(get: { model.isVirtual }, set: { model.setVirtual($0) })) {
+                note("虚拟屏幕", "电脑多出一块只有远程看得到的屏幕，断开后自动移除。")
+            }
+            .accessibilityIdentifier("virtualToggle")
+            if model.isVirtual { virtualOptions }
+        }
+        if model.hasScreenChoices {
+            Toggle(isOn: Binding(get: { session.shielded }, set: { session.setShield($0) })) {
+                note("隐私屏", "电脑自己的显示器变黑，旁边的人看不到你在做什么。")
+            }
+            .accessibilityIdentifier("shieldToggle")
+            if session.preferences.shield == true {
+                Toggle(isOn: Binding(get: { session.preferences.lockAfter ?? true }, set: { on in session.change { $0.lockAfter = on } })) {
+                    note("断开后锁定电脑", "关掉的话，断开后显示器会直接露出桌面。")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var virtualOptions: some View {
+        HStack {
+            Text("大小").font(.subheadline)
+            Spacer(minLength: 0)
+            Picker("大小", selection: Binding(get: { model.virtualSize }, set: { model.setVirtualSize($0) })) {
+                ForEach(VirtualSize.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu).lineLimit(1).fixedSize()
+        }
+        if model.virtualSize.isShaped {
+            Picker("文字大小", selection: Binding(get: { session.preferences.fittedText }, set: { model.setText($0) })) {
+                ForEach(FittedText.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+        if model.hasScreenChoices {
+            Picker("用法", selection: Binding(get: { model.extends }, set: { model.setExtends($0) })) {
+                Text("只用它").tag(false)
+                Text("当扩展屏").tag(true)
+            }
+            .pickerStyle(.segmented)
+            Text(model.extends ? "电脑原来的显示器照常使用，点上面的列表在几块屏幕之间切换。" : "窗口都在这块屏幕上，电脑原来的显示器跟着显示同样的画面。")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.extends {
+                Button { session.perform(.bringWindow); model.panelOpen = false } label: { Label("把最前面的窗口移到正在看的屏幕", systemImage: "macwindow.on.rectangle") }
+                    .buttonStyle(.bordered).font(.subheadline)
+            }
+        }
+    }
+
+    private func note(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.subheadline)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
         }
     }
 

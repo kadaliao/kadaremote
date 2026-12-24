@@ -177,7 +177,58 @@ enum Desktop {
         case .mute: mediaKey(7)
         case .playPause: mediaKey(16)
         case .wakeDisplay: Power.wakeDisplay()
+        case .switchInputSource:
+            guard let keys = InputSourceGuard.shortcut else { InputSourceGuard.selectNext(); break }
+            chord(keys.modifiers, keys.usage)
+        case .bringWindow: break // Needs to know the display; see `bringWindow(to:)`.
         }
+    }
+
+    /// Moves the frontmost app's window to `display`. False when it has none that can be moved.
+    static func bringWindow(to display: CGDirectDisplayID) -> Bool {
+        if DryRun.skip("bringWindow \(display)") { return true }
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        func get(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success ? value : nil
+        }
+        let focused = get(element, "AXFocusedWindow") ?? (get(element, "AXWindows") as? [AXUIElement])?.first
+        guard let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let window = focused as! AXUIElement
+        var at = CGPoint.zero, size = CGSize.zero
+        guard let p = get(window, "AXPosition"), let s = get(window, "AXSize"),
+              AXValueGetValue(p as! AXValue, .cgPoint, &at), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return false }
+        let area = CGDisplayBounds(display)
+        if area.contains(CGPoint(x: at.x + size.width / 2, y: at.y + size.height / 2)) { return true }
+        let menuBar = 30.0
+        size = CGSize(width: min(size.width, area.width), height: min(size.height, area.height - menuBar))
+        at = CGPoint(x: area.midX - size.width / 2, y: area.minY + menuBar + (area.height - menuBar - size.height) / 2)
+        // Moved first: a window may only be as large as the display it is on.
+        for _ in 0..<2 {
+            guard let v = AXValueCreate(.cgPoint, &at), AXUIElementSetAttributeValue(window, "AXPosition" as CFString, v) == .success else { return false }
+            if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(window, "AXSize" as CFString, v) }
+        }
+        return true
+    }
+
+    /// Locks the computer and waits until it is.
+    static func lock() async {
+        guard !isLocked, !DryRun.skip("lock") else { return }
+        typealias Lock = @convention(c) () -> Int32
+        let login = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_NOW)
+        if let f = login.flatMap({ dlsym($0, "SACLockScreenImmediate") }) { _ = unsafeBitCast(f, to: Lock.self)() }
+        for _ in 0..<12 where !isLocked { try? await Task.sleep(for: .milliseconds(100)) }
+        if isLocked { return }
+        // The same as pressing ⌃⌘Q.
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: 0x0C, keyDown: down)
+            e?.flags = [.maskCommand, .maskControl]
+            e?.post(tap: .cghidEventTap)
+        }
+        for _ in 0..<20 where !isLocked { try? await Task.sleep(for: .milliseconds(100)) }
+        if !isLocked { trace("电脑没有锁上") }
     }
 
     /// Volume and playback keys travel as system-defined events, not key codes.

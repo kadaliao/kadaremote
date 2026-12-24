@@ -50,6 +50,8 @@ public enum ControlMessage: Codable, Sendable {
     case slideGrabbed
     /// Sent after connecting and whenever it changes.
     case route(Route)
+    /// The computer's own displays are blacked out, or no longer are.
+    case shielded(Bool)
     case sessionEnded(reason: String)
     case failed(String)
 
@@ -104,6 +106,10 @@ public enum ClipboardKind: String, Codable, Sendable { case text, png }
 public enum SystemAction: String, Codable, Sendable, CaseIterable {
     case missionControl, showDesktop, appWindows, launchpad, spotlight, lockScreen, spaceLeft, spaceRight
     case volumeUp, volumeDown, mute, playPause, wakeDisplay
+    /// Next input source, for example from English to Chinese.
+    case switchInputSource
+    /// Moves the frontmost window to the display that is being shown.
+    case bringWindow
 }
 
 public struct HostInfo: Codable, Sendable, Equatable {
@@ -121,14 +127,17 @@ public struct HostInfo: Codable, Sendable, Equatable {
     public var home: String
     /// Understands `InputEvent.tap` and `.slide`; missing from hosts before 0.2.
     public var touch: Bool?
+    /// Understands `DisplaySelection.virtual`, `StreamSettings.shield` and the newest
+    /// system actions; missing from hosts before 0.3.
+    public var screens: Bool?
 
     public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
                 displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
-                peers: [TailnetPeer], home: String, touch: Bool? = nil) {
+                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil) {
         self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
         self.addresses = addresses; self.macs = macs; self.displays = displays
         self.canCapture = canCapture; self.canControl = canControl
-        self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch
+        self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch; self.screens = screens
     }
 }
 
@@ -174,8 +183,17 @@ public enum DisplaySelection: Codable, Sendable, Equatable {
     /// The host's main display.
     case main
     case physical(UInt32)
-    /// A virtual display of this size in points, rendered at 2x.
+    /// A virtual display of this size in points, rendered at 2x, instead of the others.
     case fitted(width: Int, height: Int)
+    /// The same, but with `extends` it stands beside the others.
+    case virtual(width: Int, height: Int, extends: Bool)
+
+    public var isVirtual: Bool {
+        switch self {
+        case .main, .physical: false
+        case .fitted, .virtual: true
+        }
+    }
 }
 
 public struct StreamSettings: Codable, Sendable, Equatable {
@@ -186,10 +204,14 @@ public struct StreamSettings: Codable, Sendable, Equatable {
     public var maxKbps: Int
     public var audio: Bool
     public var viewOnly: Bool
+    /// Black out the computer's own displays.
+    public var shield: Bool?
+    /// Lock the computer before they show anything again.
+    public var lockAfter: Bool?
 
-    public init(maxDimension: Int, fps: Int, maxKbps: Int, audio: Bool, viewOnly: Bool = false) {
+    public init(maxDimension: Int, fps: Int, maxKbps: Int, audio: Bool, viewOnly: Bool = false, shield: Bool? = nil, lockAfter: Bool? = nil) {
         self.maxDimension = maxDimension; self.fps = fps; self.maxKbps = maxKbps
-        self.audio = audio; self.viewOnly = viewOnly
+        self.audio = audio; self.viewOnly = viewOnly; self.shield = shield; self.lockAfter = lockAfter
     }
 }
 

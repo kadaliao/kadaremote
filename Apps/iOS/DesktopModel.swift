@@ -41,18 +41,18 @@ final class DesktopModel {
     var composing = ""
     private(set) var sticky: [UInt16: StickyState] = [:]
     private(set) var toast: String?
-    private(set) var isFitted = false
+    /// The computer has a virtual display for this session.
+    private(set) var isVirtual = false
 
     @ObservationIgnored var viewport = Viewport()
     @ObservationIgnored var interpreter = TouchInterpreter()
     @ObservationIgnored private var momentum: Momentum?
-    /// One finger pushing what is under it: first the enlarged picture, and past
-    /// its edge the content itself.
+    /// One finger pushing what is under it: the picture, or the content itself.
     private struct Push {
-        var at: CGPoint
+        var at: UnitPoint2D
         /// The computer has been told; the content moves.
         var opened = false
-        var spill = CGPoint.zero
+        var rule = PicturePush()
     }
     @ObservationIgnored private var push: Push?
     /// What is coasting: the content on the computer, or only the picture here.
@@ -66,8 +66,10 @@ final class DesktopModel {
     @ObservationIgnored var usesPointerDevice = false
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var refit: Task<Void, Never>?
-    /// The fitted screen asked for last.
-    @ObservationIgnored private var fitted = DisplaySelection.main
+    /// The display asked for last.
+    @ObservationIgnored private var asked = DisplaySelection.main
+    /// The shape a virtual display takes after this device.
+    @ObservationIgnored private var device = CGSize.zero
     /// Asked to lie down on opening and not there yet.
     @ObservationIgnored private var turning = false
     @ObservationIgnored private var started = false
@@ -98,66 +100,86 @@ final class DesktopModel {
     var opensInLandscape: Bool { isPhone && !UserDefaults.standard.bool(forKey: "desktopPortrait") }
 
     /// Called with the picture area on first layout, on rotation and on window resizing.
-    /// `turned` is the area this phone will have once it lies on its side.
-    func areaChanged(_ area: CGRect, turned: CGSize) {
+    /// `lying` is the area this phone has when it lies on its side.
+    func areaChanged(_ area: CGRect, lying: CGSize) {
         guard area.width > 50, area.height > 50, !leaving, area != viewport.area else { return }
+        let portrait = area.height > area.width, turned = portrait != (viewport.area.height > viewport.area.width)
         viewport.area = area
-        let portrait = area.height > area.width
+        // Upright, a wide screen shown whole would be a small strip.
+        viewport.fills = isPhone && portrait
+        viewport.center(on: session.cursorPosition)
+        // A phone keeps its virtual display when it is turned; only the view of it changes.
+        device = isPhone ? lying : area.size
         if !started {
             started = true
-            isFitted = !viewOnly && session.preferences.fits(phone: isPhone) && session.info?.canCreateDisplay != false
-            // The computer changes its screen while the phone is still turning.
             turning = opensInLandscape && portrait
-            fitted = selection(for: turning ? turned : area.size)
-            session.enterDesktop(viewOnly: viewOnly, selection: isFitted ? fitted : .main)
-        } else if turning, portrait {
-            // Still on its way.
-        } else if isFitted {
-            turning = false
-            if isPhone { UserDefaults.standard.set(portrait, forKey: "desktopPortrait") }
-            // Wait for the rotation to finish: every step would resize the computer's screen.
-            refit?.cancel()
-            refit = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard let self, !Task.isCancelled, isFitted else { return }
-                showFitted()
-            }
+            isVirtual = !viewOnly && session.preferences.usesVirtual && session.info?.canCreateDisplay != false
+            asked = isVirtual ? virtualDisplay : .main
+            session.enterDesktop(viewOnly: viewOnly, selection: asked)
+            return
+        }
+        if turning, portrait { return }
+        turning = false
+        if isPhone { UserDefaults.standard.set(portrait, forKey: "desktopPortrait") }
+        if turned, let keyboard, keyboard != .shortcuts { changeKeyboard(usualKeyboard) }
+        // Wait for the window to settle: every step would resize the computer's screen.
+        refit?.cancel()
+        refit = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { self?.followDevice() }
         }
     }
 
-    private func selection(for size: CGSize) -> DisplaySelection { session.preferences.fittedText.selection(for: size, phone: isPhone) }
+    // MARK: Displays
 
-    private func showFitted() {
-        let new = selection(for: viewport.area.size)
-        guard new != fitted else { return }
-        fitted = new
+    /// Hosts before 0.3 only know a virtual display that replaces the others.
+    var hasScreenChoices: Bool { session.info?.screens == true }
+    var extends: Bool { hasScreenChoices && session.preferences.extends == true }
+    var virtualSize: VirtualSize { session.preferences.virtualSize ?? .device }
+
+    private var virtualDisplay: DisplaySelection { session.preferences.virtualDisplay(for: device, phone: isPhone, modern: hasScreenChoices) }
+
+    private func ask(_ new: DisplaySelection) {
+        asked = new
         session.show(new)
     }
 
-    func setFitted(_ on: Bool) {
-        isFitted = on
+    private func followDevice() {
+        guard isVirtual, asked.isVirtual, asked != virtualDisplay else { return }
+        ask(virtualDisplay)
+    }
+
+    func setVirtual(_ on: Bool) {
+        isVirtual = on
         session.change { $0.fit = on }
-        fitted = .main
-        if on { showFitted() } else { session.show(.main) }
-        if !on, isPhone { Orientation.request(.landscape) }
+        ask(on ? virtualDisplay : .main)
     }
 
-    func setFittedText(_ size: FittedText) {
+    func setVirtualSize(_ size: VirtualSize) {
+        session.change { $0.virtualSize = size }
+        if isVirtual { ask(virtualDisplay) }
+    }
+
+    func setText(_ size: FittedText) {
         session.change { $0.fittedText = size }
-        if isFitted { showFitted() }
+        if isVirtual { ask(virtualDisplay) }
     }
 
-    func show(_ display: DisplayInfo) {
-        if display.isVirtual { return }
-        if isFitted { isFitted = false; session.change { $0.fit = false } }
-        session.show(.physical(display.id))
+    func setExtends(_ on: Bool) {
+        session.change { $0.extends = on }
+        if isVirtual { ask(virtualDisplay) }
     }
 
-    /// The computer could not make a fitted screen and shows its own.
-    func checkFitted() {
-        guard isFitted, let shown = session.displays.first(where: { $0.id == session.currentDisplay }), !shown.isVirtual else { return }
-        isFitted = false
-        say("这台电脑没能换成适合手机的屏幕，先显示原来的桌面")
+    func show(_ display: DisplayInfo) { ask(display.isVirtual ? virtualDisplay : .physical(display.id)) }
+
+    /// Compares what the computer does with what was asked for.
+    func checkDisplay() {
+        if isVirtual, !session.displays.contains(where: \.isVirtual) {
+            isVirtual = false
+            // Gone after a reconnection while another display was being shown: nothing to report.
+            if asked.isVirtual { say("这台电脑没能建出虚拟屏幕，先显示它自己的屏幕") }
+        }
+        if session.preferences.shield == true, !session.shielded { say("这台电脑不支持隐私屏，它的显示器上看得到画面") }
     }
 
     func leave() {
@@ -231,26 +253,58 @@ final class DesktopModel {
         revealPointer()
     }
 
-    func openKeyboard(_ tab: KeyboardTab?) {
+    /// The system's keyboard takes over half of a phone lying on its side, so there the
+    /// low one drawn by this app comes up, unless the user has picked another.
+    private var keyboardKey: String { isPhone && viewport.area.width > viewport.area.height ? "wideKeyboard" : "tallKeyboard" }
+    private var usualKeyboard: KeyboardTab {
+        UserDefaults.standard.string(forKey: keyboardKey).flatMap(KeyboardTab.init) ?? (keyboardKey == "wideKeyboard" ? .full : .text)
+    }
+
+    func openKeyboard() {
         openedByTap = false
+        changeKeyboard(usualKeyboard)
+    }
+
+    func closeKeyboard() {
+        openedByTap = false
+        changeKeyboard(nil)
+    }
+
+    /// Chosen by hand, so it is remembered for this way of holding the phone.
+    func pickKeyboard(_ tab: KeyboardTab) {
+        if tab != .shortcuts { UserDefaults.standard.set(tab.rawValue, forKey: keyboardKey) }
+        changeKeyboard(tab)
+    }
+
+    private func changeKeyboard(_ tab: KeyboardTab?) {
         guard keyboard != tab else { return }
         if (keyboard == .text) != (tab == .text) { session.setSoftKeyboard(tab == .text) }
         keyboard = tab
-        if tab == nil { sticky = [:]; composing = "" }
+        composing = ""
+        if tab == nil {
+            sticky = [:]
+            viewport.covered = 0
+        }
         panelOpen = false
+    }
+
+    func switchInputSource() {
+        if hasScreenChoices { session.perform(.switchInputSource) } else { session.chord([KeyMap.leftControl], KeyMap.space) }
     }
 
     private func textFocus(_ on: Bool) {
         guard pointerMode == .touch, keyboardFollowsTaps else { return }
         if on, keyboard == nil, !panelOpen {
-            openKeyboard(.text)
+            openKeyboard()
             openedByTap = true
         } else if !on, openedByTap {
-            openKeyboard(nil)
+            closeKeyboard()
         }
     }
 
     func keyboardCovers(_ height: CGFloat) {
+        // A keyboard on its way out still reports where it is.
+        let height = keyboard == nil ? 0 : max(0, height)
         viewport.covered = height
         if height > 0 { revealPointer() }
     }
@@ -316,9 +370,9 @@ final class DesktopModel {
             if let at { session.send(.move(viewport.unit(at: at))) }
             session.send(.scroll(dx: 0, dy: 0, phase: .began))
         case .slideBegan(let at):
-            push = Push(at: at)
+            push = Push(at: viewport.unit(at: at))
             grab = false
-            if !viewport.overflows { openPush(atStart: true) }
+            if !viewport.overflows { openPush() }
         case .slide(let d): slide(by: d)
         case .slideEnded(let velocity):
             guard let p = push else { return }
@@ -339,41 +393,29 @@ final class DesktopModel {
             case .left: session.perform(.spaceRight)
             case .right: session.perform(.spaceLeft)
             }
-        case .threeFingerTap: openKeyboard(keyboard == nil ? .text : nil)
+        case .threeFingerTap: if keyboard == nil { openKeyboard() } else { closeKeyboard() }
         case .armed:
             impact.impactOccurred()
             onMark?(.hold)
         }
     }
 
-    private func openPush(atStart: Bool) {
+    private func openPush() {
         guard let p = push else { return }
         push?.opened = true
-        let at = viewport.unit(at: p.at)
-        if atStart, session.info?.touch == true {
-            session.send(.slide(at))
+        if session.info?.touch == true {
+            session.send(.slide(p.at))
         } else {
-            session.send([.move(at), .scroll(dx: 0, dy: 0, phase: .began)])
+            session.send([.move(p.at), .scroll(dx: 0, dy: 0, phase: .began)])
         }
     }
 
     private func slide(by d: CGPoint) {
         guard var p = push else { return }
-        p.at.x += d.x
-        p.at.y += d.y
-        var rest = d
-        if !p.opened {
-            let left = viewport.pan(by: d)
-            p.spill.x += left.x
-            p.spill.y += left.y
-            push = p
-            // The slack keeps a slightly crooked pan from scrolling sideways.
-            guard hypot(p.spill.x, p.spill.y) > 12 else { return }
-            openPush(atStart: false)
-            rest = left
-        } else {
-            push = p
-        }
+        let rest = p.opened ? d : p.rule.slide(by: d, in: &viewport)
+        push = p
+        guard rest != .zero else { return }
+        if !p.opened { openPush() }
         scroll(rest, .changed)
     }
 
@@ -418,7 +460,10 @@ final class DesktopModel {
     func syncContentSize() {
         let display = session.displays.first { $0.id == session.currentDisplay }
         let size = display.map { CGSize(width: $0.width, height: $0.height) } ?? session.videoSize
-        if size.width > 0 { viewport.content = size }
+        if size.width > 0, size != viewport.content {
+            viewport.content = size
+            viewport.center(on: session.cursorPosition)
+        }
     }
 }
 

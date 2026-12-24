@@ -9,12 +9,14 @@ struct HostError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Lists displays and owns the one virtual display made for a phone.
+/// Lists displays and owns the one virtual display made for a viewer.
 @MainActor
 final class DisplayController {
     static let shared = DisplayController()
 
-    private var fitted: KDVirtualDisplay?
+    private var virtual: KDVirtualDisplay?
+    /// The virtual display stands beside the others instead of replacing them.
+    private var extends = false
     private var owner: ObjectIdentifier?
     /// Physical displays now mirroring the virtual one, with where they were.
     private var replaced: [(id: CGDirectDisplayID, origin: CGPoint)] = []
@@ -22,22 +24,21 @@ final class DisplayController {
 
     var canCreateDisplay: Bool { NSClassFromString("CGVirtualDisplay") != nil }
 
+    func isExtension(_ id: CGDirectDisplayID) -> Bool { extends && id == virtual?.displayID }
+
     func displays() -> [DisplayInfo] {
-        var count: UInt32 = 0
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        CGGetActiveDisplayList(16, &ids, &count)
         let names = Dictionary(NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, String)? in
             guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return nil }
             return (id, screen.localizedName)
         }, uniquingKeysWith: { a, _ in a })
-        return ids.prefix(Int(count)).map { id in
-            let bounds = CGDisplayBounds(id), mode = CGDisplayCopyDisplayMode(id), virtual = id == fitted?.displayID
+        return active().map { id in
+            let bounds = CGDisplayBounds(id), mode = CGDisplayCopyDisplayMode(id), isVirtual = id == virtual?.displayID
             // Some adapters report a blank name.
             let name = names[id]?.trimmingCharacters(in: .whitespaces) ?? ""
-            return DisplayInfo(id: id, name: virtual ? "专属屏" : name.isEmpty ? "显示器" : name,
+            return DisplayInfo(id: id, name: isVirtual ? "虚拟屏幕" : name.isEmpty ? "显示器" : name,
                                width: Int(bounds.width), height: Int(bounds.height),
                                pixelWidth: mode?.pixelWidth ?? Int(bounds.width), pixelHeight: mode?.pixelHeight ?? Int(bounds.height),
-                               isMain: CGDisplayIsMain(id) != 0, isVirtual: virtual)
+                               isMain: CGDisplayIsMain(id) != 0, isVirtual: isVirtual)
         }
     }
 
@@ -48,18 +49,21 @@ final class DisplayController {
             await release(for: client)
             return CGMainDisplayID()
         case .physical(let id):
-            await release(for: client)
+            // Looking at another display is no reason to remove the extra one.
+            if !extends { await release(for: client) }
             return CGDisplayIsActive(id) != 0 ? id : CGMainDisplayID()
         case .fitted(let width, let height):
-            return try await fit(width: width, height: height, for: client)
+            return try await makeVirtual(width: width, height: height, extends: false, for: client)
+        case .virtual(let width, let height, let extends):
+            return try await makeVirtual(width: width, height: height, extends: extends, for: client)
         }
     }
 
-    private func fit(width: Int, height: Int, for client: AnyObject) async throws -> CGDirectDisplayID {
+    private func makeVirtual(width: Int, height: Int, extends: Bool, for client: AnyObject) async throws -> CGDirectDisplayID {
         let (w, h) = Self.allowed(width, height)
         owner = ObjectIdentifier(client)
         let display: KDVirtualDisplay
-        if let fitted { display = fitted } else {
+        if let virtual { display = virtual } else {
             guard canCreateDisplay else { throw HostError("这台电脑不支持创建虚拟显示器") }
             var made: KDVirtualDisplay?
             // Refused for a moment while the system is still removing an earlier one.
@@ -72,7 +76,8 @@ final class DisplayController {
             display = made
         }
         guard display.applyWidth(w, height: h, refreshRate: 60) else { throw HostError("虚拟显示器不接受 \(w)×\(h)") }
-        fitted = display
+        virtual = display
+        self.extends = extends
         let id = display.displayID
         for _ in 0..<60 {
             if let mode = CGDisplayCopyDisplayMode(id), CGDisplayIsActive(id) != 0 {
@@ -86,13 +91,18 @@ final class DisplayController {
             try? await Task.sleep(for: .milliseconds(50))
         }
         guard CGDisplayIsActive(id) != 0 else {
-            fitted = nil
+            forget()
             throw HostError("虚拟显示器没有上线")
         }
         if let mode = CGDisplayCopyDisplayMode(id), mode.width != Int(w) || mode.height != Int(h) || mode.pixelWidth != Int(w) * 2 {
             trace("虚拟显示器停在 \(mode.width)×\(mode.height)（像素 \(mode.pixelWidth)×\(mode.pixelHeight)），想要 \(w)×\(h)")
         }
-        if replaced.isEmpty { promote(id) }
+        if extends {
+            restore()
+            placeBeside(id)
+        } else if replaced.isEmpty {
+            promote(id)
+        }
         try? await Task.sleep(for: .milliseconds(200))
         return id
     }
@@ -116,10 +126,7 @@ final class DisplayController {
     /// Makes `id` the main display and mirrors the others to it, so every window is on it.
     /// `.forAppOnly` undoes this by itself should the app quit or crash.
     private func promote(_ id: CGDirectDisplayID) {
-        var count: UInt32 = 0
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        CGGetActiveDisplayList(16, &ids, &count)
-        let others = ids.prefix(Int(count)).filter { $0 != id }
+        let others = active().filter { $0 != id }
         let before = others.map { ($0, CGDisplayBounds($0).origin) }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }
@@ -130,10 +137,19 @@ final class DisplayController {
         }
     }
 
-    /// Removes the virtual display if `client` was the last to ask for one.
-    func release(for client: AnyObject) async {
-        guard owner == ObjectIdentifier(client), fitted != nil else { return }
-        owner = nil
+    /// Puts the virtual display to the right of all others, leaving the main one as it is.
+    private func placeBeside(_ id: CGDirectDisplayID) {
+        let others = active().filter { $0 != id }
+        guard let right = others.map({ CGDisplayBounds($0).maxX }).max(), CGDisplayBounds(id).minX != right else { return }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
+        CGConfigureDisplayOrigin(config, id, Int32(right), 0)
+        CGCompleteDisplayConfiguration(config, .forAppOnly)
+    }
+
+    /// Undoes `promote`.
+    private func restore() {
         var config: CGDisplayConfigRef?
         if !replaced.isEmpty, CGBeginDisplayConfiguration(&config) == .success {
             for (id, _) in replaced { CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay) }
@@ -141,7 +157,26 @@ final class DisplayController {
             CGCompleteDisplayConfiguration(config, .forAppOnly)
         }
         replaced = []
-        fitted = nil
+    }
+
+    private func forget() {
+        virtual = nil
+        extends = false
+    }
+
+    private func active() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        CGGetActiveDisplayList(16, &ids, &count)
+        return Array(ids.prefix(Int(count)))
+    }
+
+    /// Removes the virtual display if `client` was the last to ask for one.
+    func release(for client: AnyObject) async {
+        guard owner == ObjectIdentifier(client), virtual != nil else { return }
+        owner = nil
+        restore()
+        forget()
         try? await Task.sleep(for: .milliseconds(300))
     }
 }

@@ -209,13 +209,16 @@ public final class HostService {
 
     func removeStream(_ id: UInt32) { routes[id] = nil }
 
+    /// Every running capture leaves out the privacy covers, whoever asked for them.
+    func refilter() { for c in connections.values { c.refilter() } }
+
     func info() -> HostInfo {
         HostInfo(name: me.name, model: me.model, os: "macOS " + Machine.osVersion,
                  appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
                  addresses: addresses, macs: Machine.macAddresses(), displays: DisplayController.shared.displays(),
                  canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
                  canCreateDisplay: DisplayController.shared.canCreateDisplay,
-                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true)
+                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true, screens: true)
     }
 }
 
@@ -302,6 +305,11 @@ final class HostConnection {
     private let inputSource = InputSourceGuard()
     private var lockWatch: Task<Void, Never>?
     private var routeWatch: Task<Void, Never>?
+    /// What the viewer asked for last; `shielded` is what is.
+    private var privacy: (shield: Bool, lock: Bool) = (false, false)
+    private var shielded = false
+    /// A viewer whose connection broke has this long to come back before the covers go.
+    private static let grace = Duration.seconds(60)
 
     init(link: ControlLink, host: HostService) {
         self.link = link
@@ -328,7 +336,7 @@ final class HostConnection {
     func retire() -> Task<Void, Never> {
         retired = true
         selections += 1
-        return host.stage.run { await self.stopStream() }
+        return host.stage.run { await self.stopStream(ending: .broken) }
     }
 
     /// Never waits, so pings are answered even while a display is changing.
@@ -342,7 +350,12 @@ final class HostConnection {
         case .requestApps: link.send(.apps(Desktop.apps()))
         case .launchApp(let id): if !DryRun.skip("launch \(id)") { Desktop.launch(id) }
         case .startSession(let request): host.stage.run { if !self.retired { await self.start(request) } }
-        case .updateSettings(let settings): host.stage.run { await self.attempt { try await $0.update(settings: settings) } }
+        case .updateSettings(let settings):
+            host.stage.run {
+                guard self.stream != nil else { return }
+                await self.setPrivacy(settings)
+                await self.attempt { try await $0.update(settings: settings) }
+            }
         case .selectDisplay(let selection):
             selections += 1
             let mine = selections
@@ -350,6 +363,9 @@ final class HostConnection {
         case .stopSession:
             selections += 1
             host.stage.run { await self.stopStream() }
+        case .systemAction(.bringWindow):
+            guard let stream else { break }
+            if !Desktop.bringWindow(to: stream.display) { link.send(.failed("最前面的 App 没有可以移动的窗口。")) }
         case .systemAction(let action):
             Desktop.perform(action) { [stream] event in stream?.inject(event) }
         case .softKeyboard(let active):
@@ -363,15 +379,18 @@ final class HostConnection {
     }
 
     private func start(_ request: SessionRequest) async {
-        await stopStream(keepDisplay: true)
+        await stopStream(ending: .restarting)
         guard Permissions.screenRecording else {
             link.send(.failed("电脑上的 KadaRemote 没有屏幕录制权限。请在 系统设置 › 隐私与安全性 › 录屏与系统录音 里打开。"))
             return
         }
         Power.wakeDisplay()
+        // Before anything moves on the computer's own displays.
+        await setPrivacy(request.settings)
         do {
             let began = MonoClock.micros()
             let display = try await opening(request.display)
+            PrivacyShield.shared.fit()
             let ready = MonoClock.micros()
             let stream = try host.makeStream(keys: link.keys, display: display, settings: request.settings)
             stream.onFailure = { [link] why in link.send(.failed(why)) }
@@ -389,16 +408,40 @@ final class HostConnection {
             host.sessionStarted(self)
             trace("进入 \(request.display)，显示器 \((ready - began) / 1000)ms，采集 \((MonoClock.micros() - ready) / 1000)ms")
         } catch {
-            await stopStream()
+            await stopStream(ending: .failed)
             link.send(.failed(error.localizedDescription))
         }
     }
 
+    private func setPrivacy(_ settings: StreamSettings) async {
+        let before = privacy
+        privacy = (settings.shield == true, settings.lockAfter == true)
+        if privacy.shield, !before.shield || !shielded && stream == nil {
+            shielded = true
+            PrivacyShield.shared.raise(for: self) { [weak self] in
+                self?.shielded = false
+                self?.link.send(.shielded(false))
+            }
+            PrivacyShield.shared.onChange = { [weak host] in host?.refilter() }
+            link.send(.shielded(true))
+        } else if !privacy.shield {
+            if shielded {
+                shielded = false
+                await PrivacyShield.shared.lower(for: self, lock: false)
+                link.send(.shielded(false))
+            } else {
+                await PrivacyShield.shared.settle()
+            }
+        }
+    }
+
+    func refilter() { host.stage.run { await self.attempt { try await $0.refilter() } } }
+
     /// The computer's own screen is better than none when a fitted one can't be made.
     private func opening(_ selection: DisplaySelection) async throws -> CGDirectDisplayID {
         do { return try await DisplayController.shared.resolve(selection, for: self) } catch {
-            guard case .fitted = selection else { throw error }
-            trace("没有换成专属屏：\(error.localizedDescription)")
+            guard selection.isVirtual else { throw error }
+            trace("没有换成虚拟屏：\(error.localizedDescription)")
             return try await DisplayController.shared.resolve(.main, for: self)
         }
     }
@@ -407,6 +450,7 @@ final class HostConnection {
         await attempt { [self] stream in
             let began = MonoClock.micros()
             let display = try await DisplayController.shared.resolve(selection, for: self)
+            PrivacyShield.shared.fit()
             let ready = MonoClock.micros()
             try await stream.show(display: display)
             trace("切换到 \(selection)，显示器 \((ready - began) / 1000)ms，采集 \((MonoClock.micros() - ready) / 1000)ms")
@@ -445,7 +489,10 @@ final class HostConnection {
         }
     }
 
-    private func stopStream(keepDisplay: Bool = false) async {
+    /// Why the picture stops decides what becomes of the display and the covers.
+    private enum Ending { case left, broken, failed, restarting }
+
+    private func stopStream(ending: Ending = .left) async {
         lockWatch?.cancel()
         cursor.stop()
         clipboard.stop()
@@ -456,7 +503,15 @@ final class HostConnection {
             await stream.stop()
             host.sessionStopped(self)
         }
-        if !keepDisplay { await DisplayController.shared.release(for: self) }
+        guard ending != .restarting else { return }
+        // Locked while everything is still covered.
+        if shielded, ending == .left, privacy.lock { await Desktop.lock() }
+        await DisplayController.shared.release(for: self)
+        if shielded {
+            shielded = false
+            await PrivacyShield.shared.lower(for: self, lock: ending == .broken && privacy.lock, grace: ending == .broken ? Self.grace : nil)
+        }
+        privacy = (false, false)
     }
 }
 #endif

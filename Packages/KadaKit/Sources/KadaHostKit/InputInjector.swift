@@ -263,6 +263,32 @@ final class InputSourceGuard {
         self.previous = nil
     }
 
+    /// What the user has set for "select next input source", or for the previous one.
+    static var shortcut: (modifiers: [UInt16], usage: UInt16)? {
+        let all = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys")
+        var known = false
+        for id in ["61", "60"] {
+            guard let entry = all?[id] as? [String: Any] else { continue }
+            known = true
+            guard entry["enabled"] as? Bool == true, let p = (entry["value"] as? [String: Any])?["parameters"] as? [Int], p.count == 3,
+                  let usage = KeyMap.usage(macKeyCode: UInt16(truncatingIfNeeded: p[1])) else { continue }
+            let flags = CGEventFlags(rawValue: UInt64(p[2]))
+            let keys: [(CGEventFlags, UInt16)] = [(.maskControl, KeyMap.leftControl), (.maskAlternate, KeyMap.leftOption),
+                                                  (.maskShift, KeyMap.leftShift), (.maskCommand, KeyMap.leftCommand)]
+            return (keys.filter { flags.contains($0.0) }.map(\.1), usage)
+        }
+        // Never touched: ⌃space.
+        return known ? nil : ([KeyMap.leftControl], KeyMap.space)
+    }
+
+    static func selectNext() {
+        let wanted = [kTISPropertyInputSourceCategory as String: kTISCategoryKeyboardInputSource as Any, kTISPropertyInputSourceIsSelectCapable as String: true]
+        guard let list = TISCreateInputSourceList(wanted as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource], list.count > 1,
+              let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return }
+        let i = list.firstIndex { CFEqual($0, current) } ?? -1
+        TISSelectInputSource(list[(i + 1) % list.count])
+    }
+
     private func isPlain(_ source: TISInputSource) -> Bool {
         guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceType) else { return false }
         return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() == kTISTypeKeyboardLayout

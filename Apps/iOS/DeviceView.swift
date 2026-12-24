@@ -74,19 +74,15 @@ struct DeviceView: View {
                     HStack(spacing: 0) {
                         action("文件传输", "folder") { showsFiles = true }
                         action("观看模式", "play.rectangle") { enter(session, viewOnly: true) }
-                        action(UIDevice.current.userInterfaceIdiom == .phone ? "适配手机" : "适配屏幕", "iphone.landscape", active: fits(session)) {
-                            session.change { $0.fit = !fits(session) }
-                        }
-                        action("连接信息", "info.circle") { showsInfo = true }
+                        action("虚拟屏幕", "rectangle.dashed", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }
+                        if canShield(session) { action("隐私屏", shields(session) ? "eye.slash.fill" : "eye.slash", active: shields(session)) { session.change { $0.shield = $0.shield != true } } }
                     }
                     .disabled(!ready).opacity(ready ? 1 : 0.45).padding(.vertical, 8)
                 }
                 .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(.rect(cornerRadius: 20))
 
-                if fits(session), ready {
-                    Text("进入桌面时，电脑会换成适合这块屏幕的大小，断开后恢复。").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
-                }
+                if ready { choices(session) }
                 if !session.apps.isEmpty { quickLaunch(session) }
             }
             .padding(16)
@@ -95,7 +91,22 @@ struct DeviceView: View {
         .background(Color(.systemGroupedBackground))
     }
 
-    private func fits(_ session: RemoteSession) -> Bool { session.preferences.fits(phone: UIDevice.current.userInterfaceIdiom == .phone) }
+    private func canShield(_ session: RemoteSession) -> Bool { session.info?.screens == true }
+    private func shields(_ session: RemoteSession) -> Bool { canShield(session) && session.preferences.shield == true }
+
+    /// Says what entering will do to the computer.
+    @ViewBuilder private func choices(_ session: RemoteSession) -> some View {
+        let p = session.preferences
+        VStack(alignment: .leading, spacing: 6) {
+            if p.usesVirtual {
+                Text(p.extends == true && canShield(session) ? "进入桌面时，电脑会多出一块虚拟屏幕，断开后移除。" : "进入桌面时，电脑会换成一块虚拟屏幕，断开后恢复。")
+            }
+            if shields(session) {
+                Text("进入桌面后，电脑自己的显示器会变黑" + (p.lockAfter ?? true ? "，断开时锁定电脑。" : "。"))
+            }
+        }
+        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+    }
 
     private func action(_ title: String, _ symbol: String, active: Bool = false, run: @escaping () -> Void) -> some View {
         Button(action: run) { ActionTile(title: title, symbol: symbol, active: active) }.buttonStyle(.plain)

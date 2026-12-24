@@ -7,7 +7,7 @@ struct Surface: UIViewRepresentable {
     let model: DesktopModel
 
     func makeUIView(context: Context) -> SurfaceView { SurfaceView(model: model) }
-    func updateUIView(_ view: SurfaceView, context: Context) { view.keyInput.tabChanged(model.keyboard) }
+    func updateUIView(_ view: SurfaceView, context: Context) { view.keyInput.show(model.keyboard == .text) }
     static func dismantleUIView(_ view: SurfaceView, coordinator: ()) { view.shutDown() }
 }
 
@@ -93,10 +93,11 @@ final class SurfaceView: UIView {
         // above it. Its window is the measure, or the computer's screen would be resized.
         guard let window, abs(bounds.width - window.bounds.width) < 1, abs(bounds.height - window.bounds.height) < 1 else { return }
         let safe = window.safeAreaInsets
-        // Keep clear of the camera cutout; the home indicator may overlap in landscape.
-        let landscape = bounds.width > bounds.height
-        model.areaChanged(bounds.inset(by: UIEdgeInsets(top: landscape ? 0 : safe.top, left: safe.left, bottom: landscape ? 0 : safe.bottom, right: safe.right)),
-                          turned: CGSize(width: bounds.height - 2 * safe.top, height: bounds.width))
+        // Keep clear of the camera cutout, which ends a little above the safe area on an
+        // upright phone. The home indicator may overlap the picture.
+        let landscape = bounds.width > bounds.height, cutout = max(safe.top, safe.left)
+        model.areaChanged(bounds.inset(by: UIEdgeInsets(top: landscape ? 0 : max(0, safe.top - 8), left: safe.left, bottom: 0, right: safe.right)),
+                          lying: CGSize(width: max(bounds.width, bounds.height) - 2 * cutout, height: min(bounds.width, bounds.height)))
         placeLayers()
     }
 
@@ -263,6 +264,8 @@ final class SurfaceView: UIView {
     }
 
     @objc private func keyboardMoved(_ n: Notification) {
+        // The keyboards drawn by this app report their own size.
+        guard model.keyboard == nil || model.keyboard == .text else { return }
         guard let window, let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let covered = max(0, bounds.maxY - convert(window.convert(end, from: nil), from: window).minY)
         model.keyboardCovers(keyInput.isFirstResponder ? covered : 0)

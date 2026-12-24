@@ -231,6 +231,80 @@ struct Hand {
         v.covered = 0
         #expect(abs(v.frame.minY) < 0.01)
     }
+
+    /// A phone held upright: the wide picture is as tall as the phone.
+    func upright() -> Viewport {
+        var v = Viewport()
+        v.area = CGRect(x: 0, y: 50, width: 440, height: 900)
+        v.fills = true
+        v.content = CGSize(width: 1920, height: 1080)
+        return v
+    }
+
+    @Test func fillsAnUprightPhone() {
+        var v = upright()
+        #expect(abs(v.frame.height - 900) < 0.01 && v.frame.width > 1500 && v.overflows)
+        v.center(on: UnitPoint2D(x: 0, y: 0))
+        #expect(abs(v.frame.minX) < 0.01 && abs(v.frame.minY - 50) < 0.01)
+        // Pinched together all of it shows, and no smaller.
+        v.zoom(by: 0.01, at: CGPoint(x: 220, y: 500))
+        #expect(abs(v.frame.width - 440) < 0.01 && abs(v.frame.midY - 500) < 0.01 && !v.overflows)
+        v.fills = false
+        #expect(v.zoom == 1 && abs(v.frame.width - 440) < 0.01)
+    }
+
+    @Test func slideMovesThePictureSidewaysAndTheContentUpwards() {
+        var v = upright(), push = PicturePush(), given = CGPoint.zero
+        let left = v.frame.minX
+        // Sideways, and a little crooked.
+        for _ in 0..<40 { let d = push.slide(by: CGPoint(x: -5, y: 1), in: &v); given.x += d.x; given.y += d.y }
+        #expect(push.owner == .picture && given == .zero && abs(v.frame.minX - (left - 200)) < 0.01)
+        // Upwards, a little crooked as well: nothing of the way is lost.
+        push = PicturePush()
+        for _ in 0..<40 { let d = push.slide(by: CGPoint(x: 1, y: -5), in: &v); given.x += d.x; given.y += d.y }
+        #expect(push.owner == .content && abs(given.y + 200) < 0.01)
+        // Starting at the edge the content gets it; reaching it on the way does not.
+        v.pan(by: CGPoint(x: -9999, y: 0))
+        push = PicturePush()
+        #expect(push.slide(by: CGPoint(x: -30, y: 0), in: &v).x == -30 && push.owner == .content)
+        v.pan(by: CGPoint(x: 100, y: 0))
+        push = PicturePush()
+        for _ in 0..<60 { #expect(push.slide(by: CGPoint(x: -5, y: 0), in: &v) == .zero) }
+    }
+}
+
+@Suite struct ScreenChoices {
+    @Test func virtualDisplayDependsOnTheHost() {
+        var p = DevicePreferences()
+        #expect(!p.usesVirtual)
+        p.virtualSize = .desktop
+        p.extends = true
+        let area = CGSize(width: 832, height: 440)
+        #expect(p.virtualDisplay(for: area, phone: true, modern: true) == .virtual(width: 1920, height: 1080, extends: true))
+        #expect(p.virtualDisplay(for: area, phone: true, modern: false) == .fitted(width: 1920, height: 1080))
+        p.virtualSize = nil
+        p.extends = nil
+        #expect(p.virtualDisplay(for: area, phone: true, modern: true) == .virtual(width: 1248, height: 660, extends: false))
+        p.virtualSize = .upright
+        guard case .virtual(let w, let h, _) = p.virtualDisplay(for: area, phone: true, modern: true) else { Issue.record("not virtual"); return }
+        #expect(w < h)
+    }
+
+    @Test func shieldLocksUnlessToldNotTo() {
+        var p = DevicePreferences()
+        #expect(p.stream(viewOnly: false).shield == nil && p.stream(viewOnly: false).lockAfter == nil)
+        p.shield = true
+        #expect(p.stream(viewOnly: false).shield == true && p.stream(viewOnly: false).lockAfter == true)
+        p.lockAfter = false
+        #expect(p.stream(viewOnly: false).lockAfter == false)
+    }
+
+    /// Devices saved by 0.2 must still open.
+    @Test func readsOlderPreferences() throws {
+        let old = Data(#"{"quality":"high","fps":60,"audio":true,"fit":true,"fittedText":"medium"}"#.utf8)
+        let p = try JSONDecoder().decode(DevicePreferences.self, from: old)
+        #expect(p.usesVirtual && p.virtualSize == nil && p.shield == nil)
+    }
 }
 
 @Test func momentumFadesOut() {
@@ -243,15 +317,13 @@ struct Hand {
 @Suite struct FittedDisplayTests {
     @Test(arguments: FittedText.allCases, [CGSize(width: 402, height: 778), CGSize(width: 750, height: 402), CGSize(width: 375, height: 647), CGSize(width: 480, height: 300)])
     func keepsShapeAndStaysSharp(text: FittedText, area: CGSize) {
-        guard case .fitted(let w, let h) = text.selection(for: area, phone: true) else { Issue.record("not fitted"); return }
+        let (w, h) = text.size(for: area, phone: true)
         #expect(min(w, h) >= 538)
         #expect(abs(Double(w) / Double(h) - area.width / area.height) < 0.01)
     }
 
     @Test func largerTextMeansASmallerDesktop() {
-        let widths = FittedText.allCases.map { t -> Int in
-            if case .fitted(let w, _) = t.selection(for: CGSize(width: 402, height: 778), phone: true) { w } else { 0 }
-        }
+        let widths = FittedText.allCases.map { $0.size(for: CGSize(width: 402, height: 778), phone: true).width }
         #expect(widths == widths.sorted() && Set(widths).count == 3)
     }
 }

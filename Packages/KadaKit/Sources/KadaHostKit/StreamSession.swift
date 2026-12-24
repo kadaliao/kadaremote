@@ -33,7 +33,7 @@ final class StreamSession: @unchecked Sendable {
     var onFailure: (@Sendable (String) -> Void)?
 
     private var settings: StreamSettings
-    private var display: CGDirectDisplayID
+    private(set) var display: CGDirectDisplayID
     private var viewer: SocketAddress?
     private var lastHeard = MonoClock.micros()
     private var timer: (any DispatchSourceTimer)?
@@ -122,6 +122,9 @@ final class StreamSession: @unchecked Sendable {
         }
         try await capturing.run { [self] in try await capture.update(display: display, settings: new) }
     }
+
+    /// Reads again which windows to leave out.
+    func refilter() async throws { try await update(settings: queue.sync { settings }) }
 
     func show(display new: CGDirectDisplayID) async throws {
         let settings = queue.sync { () -> StreamSettings in
