@@ -284,6 +284,10 @@ struct Hand {
         #expect(p.virtualDisplay(for: area, phone: true, modern: false) == .fitted(width: 1920, height: 1080))
         p.virtualSize = nil
         p.extends = nil
+        // Nothing chosen: the computer keeps its own size.
+        #expect(p.virtualDisplay(for: area, phone: true, modern: true) == .virtual(width: 0, height: 0, extends: false))
+        #expect(p.virtualDisplay(for: area, phone: true, modern: false) == .fitted(width: 1920, height: 1080))
+        p.virtualSize = .device
         #expect(p.virtualDisplay(for: area, phone: true, modern: true) == .virtual(width: 1248, height: 660, extends: false))
         p.virtualSize = .upright
         guard case .virtual(let w, let h, _) = p.virtualDisplay(for: area, phone: true, modern: true) else { Issue.record("not virtual"); return }

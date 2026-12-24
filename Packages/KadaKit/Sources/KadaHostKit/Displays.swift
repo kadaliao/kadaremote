@@ -20,6 +20,8 @@ final class DisplayController {
     private var owner: ObjectIdentifier?
     /// Physical displays now mirroring the virtual one, with where they were.
     private var replaced: [(id: CGDirectDisplayID, origin: CGPoint)] = []
+    /// Size in points of the computer's own main display before a virtual one took its place.
+    private var ownSize = CGSize.zero
     private static let maxSide: UInt32 = 5120
 
     var canCreateDisplay: Bool { NSClassFromString("CGVirtualDisplay") != nil }
@@ -60,7 +62,8 @@ final class DisplayController {
     }
 
     private func makeVirtual(width: Int, height: Int, extends: Bool, for client: AnyObject) async throws -> CGDirectDisplayID {
-        let (w, h) = Self.allowed(width, height)
+        noteOwnSize()
+        let (w, h) = width > 0 && height > 0 ? Self.allowed(width, height) : Self.like(ownSize)
         owner = ObjectIdentifier(client)
         let display: KDVirtualDisplay
         if let virtual { display = virtual } else {
@@ -105,6 +108,20 @@ final class DisplayController {
         }
         try? await Task.sleep(for: .milliseconds(200))
         return id
+    }
+
+    /// Mirroring changes the mode of the computer's own displays, so this only looks while none mirrors.
+    private func noteOwnSize() {
+        guard replaced.isEmpty else { return }
+        let own = active().filter { $0 != virtual?.displayID }
+        if let id = own.first(where: { CGDisplayIsMain($0) != 0 }) ?? own.first { ownSize = CGDisplayBounds(id).size }
+    }
+
+    /// A size with the shape of `size`, made smaller if a virtual display can't be that large.
+    static func like(_ size: CGSize) -> (UInt32, UInt32) {
+        guard size.width > 0, size.height > 0 else { return (1920, 1080) }
+        let k = min(1, Double(maxSide / 2) / max(size.width, size.height))
+        return allowed(Int((size.width * k).rounded()), Int((size.height * k).rounded()))
     }
 
     /// macOS offers no sharp mode below about 530 points on the short side, and wants

@@ -39,6 +39,16 @@ private struct Scene {
     }
 }
 
+@Suite struct VirtualDisplaySizes {
+    @Test @MainActor func takesTheShapeOfTheOwnDisplay() {
+        #expect(DisplayController.like(CGSize(width: 1920, height: 1080)) == (1920, 1080))
+        #expect(DisplayController.like(CGSize(width: 1728, height: 1117)) == (1728, 1116))
+        // Larger than possible: smaller, but not squeezed.
+        #expect(DisplayController.like(CGSize(width: 3840, height: 2160)) == (2560, 1440))
+        #expect(DisplayController.like(.zero) == (1920, 1080))
+    }
+}
+
 /// Asking about this app's own windows away from the main thread used to crash it.
 @Suite struct OwnWindows {
     @Test(.enabled(if: CGMainDisplayID() != 0)) @MainActor func ownWindowIsNotAskedForElements() async {

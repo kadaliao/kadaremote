@@ -185,7 +185,8 @@ public enum DisplaySelection: Codable, Sendable, Equatable {
     case physical(UInt32)
     /// A virtual display of this size in points, rendered at 2x, instead of the others.
     case fitted(width: Int, height: Int)
-    /// The same, but with `extends` it stands beside the others.
+    /// The same, but with `extends` it stands beside the others. 0×0 means as large as
+    /// the computer's own main display.
     case virtual(width: Int, height: Int, extends: Bool)
 
     public var isVirtual: Bool {

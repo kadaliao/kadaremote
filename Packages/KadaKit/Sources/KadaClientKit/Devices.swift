@@ -75,6 +75,8 @@ public enum FittedText: String, Codable, Sendable, CaseIterable, Identifiable {
 
 /// How large a virtual display is.
 public enum VirtualSize: String, Codable, Sendable, CaseIterable, Identifiable {
+    /// As large as the computer's own display, so nothing on it changes place.
+    case computer
     /// The shape of the device in the user's hand; `FittedText` sets how much fits on it.
     case device
     case compact, desktop, large
@@ -84,6 +86,7 @@ public enum VirtualSize: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
+        case .computer: "和电脑一样"
         case .device: "适配这台设备"
         case .compact: "1440×900"
         case .desktop: "1920×1080"
@@ -97,6 +100,7 @@ public enum VirtualSize: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public func points(for area: CGSize, text: FittedText, phone: Bool) -> (width: Int, height: Int) {
         switch self {
+        case .computer: (0, 0)
         case .device: text.size(for: area, phone: phone)
         case .upright: text.size(for: CGSize(width: min(area.width, area.height), height: max(area.width, area.height)), phone: phone)
         case .compact: (1440, 900)
@@ -127,7 +131,9 @@ public struct DevicePreferences: Codable, Sendable, Equatable {
 
     /// `modern` hosts know virtual displays that stand beside the others.
     public func virtualDisplay(for area: CGSize, phone: Bool, modern: Bool) -> DisplaySelection {
-        let (w, h) = (virtualSize ?? .device).points(for: area, text: fittedText, phone: phone)
+        // Older hosts can't tell their own size.
+        let size = virtualSize ?? .computer
+        let (w, h) = (size == .computer && !modern ? .desktop : size).points(for: area, text: fittedText, phone: phone)
         return modern ? .virtual(width: w, height: h, extends: extends ?? false) : .fitted(width: w, height: h)
     }
 

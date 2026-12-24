@@ -135,7 +135,7 @@ final class DesktopModel {
     /// Hosts before 0.3 only know a virtual display that replaces the others.
     var hasScreenChoices: Bool { session.info?.screens == true }
     var extends: Bool { hasScreenChoices && session.preferences.extends == true }
-    var virtualSize: VirtualSize { session.preferences.virtualSize ?? .device }
+    var virtualSize: VirtualSize { session.preferences.virtualSize ?? .computer }
 
     private var virtualDisplay: DisplaySelection { session.preferences.virtualDisplay(for: device, phone: isPhone, modern: hasScreenChoices) }
 
