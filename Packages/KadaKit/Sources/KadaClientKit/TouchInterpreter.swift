@@ -2,12 +2,12 @@ import CoreGraphics
 import Foundation
 
 public enum PointerMode: String, Codable, Sendable, CaseIterable, Identifiable {
-    /// Taps land where the finger is.
+    /// Fingers act on what is under them, as in any app on the phone.
     case touch
     /// The screen works as a trackpad for a visible pointer.
     case pointer
     public var id: String { rawValue }
-    public var title: String { self == .touch ? "屏幕触控" : "鼠标指针" }
+    public var title: String { self == .touch ? "触屏" : "触控板" }
 }
 
 public enum SwipeDirection: Sendable, Equatable { case up, down, left, right }
@@ -22,13 +22,15 @@ public enum TouchAction: Sendable, Equatable {
     case drag(to: CGPoint)
     case release
     case movePointer(by: CGPoint)
-    case hover(to: CGPoint)
-    /// `at` is where the scroll started, so the right window receives it.
+    /// Touch mode: one finger pushes what is under it.
+    case slideBegan(at: CGPoint)
+    case slide(by: CGPoint)
+    case slideEnded(velocity: CGPoint)
+    /// Two fingers scroll. `at` is where they started, so the right window receives it.
     case scrollBegan(at: CGPoint?)
     case scroll(by: CGPoint)
     case scrollEnded(velocity: CGPoint)
     case pan(by: CGPoint)
-    case panEnded(velocity: CGPoint)
     case zoom(by: CGFloat, at: CGPoint)
     case threeFingerSwipe(SwipeDirection)
     case threeFingerTap
@@ -41,10 +43,6 @@ public enum TouchAction: Sendable, Equatable {
 public struct TouchInterpreter: Sendable {
     public struct Settings: Sendable, Equatable {
         public var mode = PointerMode.touch
-        /// Whether a one-finger slide has something to move (the picture is zoomed in).
-        public var zoomed = false
-        /// Touch mode: one-finger slides move the pointer instead of scrolling.
-        public var slideMovesPointer = false
         /// Pointer speed, 1 is normal.
         public var speed = 1.0
         public init() {}
@@ -63,7 +61,8 @@ public struct TouchInterpreter: Sendable {
         case pending
         case armed
         case dragging
-        case sliding(Slide)
+        /// One finger pushes content (touch) or moves the pointer.
+        case sliding
         case twoPending
         case scrolling
         case pinching
@@ -71,8 +70,6 @@ public struct TouchInterpreter: Sendable {
         /// Meaning already delivered; wait for all fingers to lift.
         case spent
     }
-
-    private enum Slide: Sendable, Equatable { case scroll, pan, pointer, hover }
 
     private struct Finger: Sendable { var start: CGPoint; var last: CGPoint }
 
@@ -127,7 +124,7 @@ public struct TouchInterpreter: Sendable {
             continuesTap = lastTap.map { now - $0.time < Self.doubleTap && (settings.mode == .pointer || distance($0.at, p) < Self.doubleTapDistance) } ?? false
         case (2, .pending), (2, .sliding):
             var out: [TouchAction] = []
-            if case .sliding(let slide) = state { out = end(slide, .zero) }
+            if state == .sliding { out = endSlide(.zero) }
             state = .twoPending
             samples = []
             let pts = points
@@ -174,12 +171,11 @@ public struct TouchInterpreter: Sendable {
                 return [.press(at: nil), .movePointer(by: accelerate(step, now))]
             }
             lastTap = nil
-            let slide: Slide = settings.mode == .pointer ? .pointer : settings.slideMovesPointer ? .hover : settings.zoomed ? .pan : .scroll
-            state = .sliding(slide)
+            state = .sliding
             samples = []
-            return (slide == .scroll ? [.scrollBegan(at: first.start)] : []) + go(slide, step, first.last, now)
-        case .sliding(let slide):
-            return go(slide, step, first.last, now)
+            return (settings.mode == .touch ? [.slideBegan(at: first.start)] : []) + slide(step, now)
+        case .sliding:
+            return slide(step, now)
         case .armed:
             guard distance(first.start, first.last) > Self.slop / 2 else { return [] }
             state = .dragging
@@ -249,9 +245,9 @@ public struct TouchInterpreter: Sendable {
             guard id == order.first else { return [] }
             state = .spent
             return [.release]
-        case .sliding(let slide):
+        case .sliding:
             state = .spent
-            return end(slide, velocity(now))
+            return endSlide(velocity(now))
         case .twoPending:
             state = .spent
             return now - began < 0.4 ? [.rightClick(at: settings.mode == .touch ? startCentre : nil)] : []
@@ -273,29 +269,19 @@ public struct TouchInterpreter: Sendable {
         defer { state = .idle; fingers = [:]; order = []; lastTap = nil }
         switch state {
         case .dragging: return [.release]
-        case .scrolling, .sliding(.scroll): return [.scrollEnded(velocity: .zero)]
+        case .scrolling: return [.scrollEnded(velocity: .zero)]
+        case .sliding: return endSlide(.zero)
         default: return []
         }
     }
 
-    private mutating func go(_ slide: Slide, _ step: CGPoint, _ at: CGPoint, _ now: TimeInterval) -> [TouchAction] {
+    private mutating func slide(_ step: CGPoint, _ now: TimeInterval) -> [TouchAction] {
         guard step != .zero else { return [] }
         note(step, now)
-        switch slide {
-        case .scroll: return [.scroll(by: step)]
-        case .pan: return [.pan(by: step)]
-        case .pointer: return [.movePointer(by: accelerate(step, now))]
-        case .hover: return [.hover(to: at)]
-        }
+        return [settings.mode == .touch ? .slide(by: step) : .movePointer(by: accelerate(step, now))]
     }
 
-    private func end(_ slide: Slide, _ velocity: CGPoint) -> [TouchAction] {
-        switch slide {
-        case .scroll: [.scrollEnded(velocity: velocity)]
-        case .pan: [.panEnded(velocity: velocity)]
-        case .pointer, .hover: []
-        }
-    }
+    private func endSlide(_ velocity: CGPoint) -> [TouchAction] { settings.mode == .touch ? [.slideEnded(velocity: velocity)] : [] }
 
     private mutating func dragStep(_ at: CGPoint, _ step: CGPoint, _ now: TimeInterval) -> [TouchAction] {
         guard step != .zero else { return [] }

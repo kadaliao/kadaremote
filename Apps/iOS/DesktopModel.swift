@@ -4,6 +4,8 @@ import KadaCore
 import OSLog
 import SwiftUI
 
+/// What the finger is doing, for the marks drawn under it.
+enum TouchMark { case tap(CGPoint), hold, lift }
 
 /// A key that stays down for the next one: tap to arm, tap again to lock.
 enum StickyState { case off, armed, locked }
@@ -22,11 +24,10 @@ final class DesktopModel {
     let isPhone = UIDevice.current.userInterfaceIdiom == .phone
 
     var pointerMode: PointerMode {
-        didSet { UserDefaults.standard.set(pointerMode.rawValue, forKey: "pointerMode"); interpreter.settings.mode = pointerMode }
+        didSet { UserDefaults.standard.set(pointerMode.rawValue, forKey: "touchMode"); interpreter.settings.mode = pointerMode }
     }
-    var slideMovesPointer: Bool {
-        didSet { UserDefaults.standard.set(slideMovesPointer, forKey: "slideMovesPointer"); interpreter.settings.slideMovesPointer = slideMovesPointer }
-    }
+    /// The keyboard comes and goes with the text field that was tapped.
+    var keyboardFollowsTaps: Bool { didSet { UserDefaults.standard.set(keyboardFollowsTaps, forKey: "keyboardFollowsTaps") } }
     var pointerSpeed: Double {
         didSet { UserDefaults.standard.set(pointerSpeed, forKey: "pointerSpeed"); interpreter.settings.speed = pointerSpeed }
     }
@@ -44,11 +45,31 @@ final class DesktopModel {
 
     @ObservationIgnored var viewport = Viewport()
     @ObservationIgnored var interpreter = TouchInterpreter()
-    @ObservationIgnored private var momentum: (motion: Momentum, scrolls: Bool)?
-    @ObservationIgnored private var pressed = false
+    @ObservationIgnored private var momentum: Momentum?
+    /// One finger pushing what is under it: first the enlarged picture, and past
+    /// its edge the content itself.
+    private struct Push {
+        var at: CGPoint
+        /// The computer has been told; the content moves.
+        var opened = false
+        var spill = CGPoint.zero
+    }
+    @ObservationIgnored private var push: Push?
+    /// What is coasting: the content on the computer, or only the picture here.
+    @ObservationIgnored private var coastScrolls = false
+    @ObservationIgnored private var openedByTap = false
+    @ObservationIgnored private var leaving = false
+    /// The current slide drags something; see `grabbed`.
+    @ObservationIgnored private var grab = false
+    @ObservationIgnored var onMark: ((TouchMark) -> Void)?
+    /// A mouse or trackpad is attached and was used last, so its pointer is shown.
+    @ObservationIgnored var usesPointerDevice = false
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var refit: Task<Void, Never>?
-    @ObservationIgnored private var fittedArea = CGSize.zero
+    /// The fitted screen asked for last.
+    @ObservationIgnored private var fitted = DisplaySelection.main
+    /// Asked to lie down on opening and not there yet.
+    @ObservationIgnored private var turning = false
     @ObservationIgnored private var started = false
     @ObservationIgnored private let viewOnly: Bool
     @ObservationIgnored private let impact = UIImpactFeedbackGenerator(style: .medium)
@@ -58,64 +79,89 @@ final class DesktopModel {
         self.session = session
         self.viewOnly = viewOnly
         let d = UserDefaults.standard
-        d.register(defaults: ["pointerSpeed": 1.0, "syncsClipboard": true])
-        pointerMode = d.string(forKey: "pointerMode").flatMap(PointerMode.init) ?? .touch
-        slideMovesPointer = d.bool(forKey: "slideMovesPointer")
+        d.register(defaults: ["pointerSpeed": 1.0, "syncsClipboard": true, "keyboardFollowsTaps": true])
+        pointerMode = d.string(forKey: "touchMode").flatMap(PointerMode.init) ?? .touch
+        keyboardFollowsTaps = d.bool(forKey: "keyboardFollowsTaps")
         pointerSpeed = d.double(forKey: "pointerSpeed")
         showsMouseButtons = d.bool(forKey: "showsMouseButtons")
         syncsClipboard = d.bool(forKey: "syncsClipboard")
         interpreter.settings.mode = pointerMode
-        interpreter.settings.slideMovesPointer = slideMovesPointer
         interpreter.settings.speed = pointerSpeed
         session.onClipboard = { [weak self] kind, data in self?.received(kind, data) }
+        session.onTextFocus = { [weak self] on in self?.textFocus(on) }
+        session.onSlideGrabbed = { [weak self] in self?.grabbed() }
     }
 
     // MARK: Session
 
+    /// Computer screens are wide. Whoever turned the phone upright last time gets that again.
+    var opensInLandscape: Bool { isPhone && !UserDefaults.standard.bool(forKey: "desktopPortrait") }
+
     /// Called with the picture area on first layout, on rotation and on window resizing.
-    func areaChanged(_ area: CGRect) {
-        guard area.width > 50, area.height > 50 else { return }
+    /// `turned` is the area this phone will have once it lies on its side.
+    func areaChanged(_ area: CGRect, turned: CGSize) {
+        guard area.width > 50, area.height > 50, !leaving, area != viewport.area else { return }
         viewport.area = area
+        let portrait = area.height > area.width
         if !started {
             started = true
-            isFitted = session.preferences.fitted
-            fittedArea = area.size
-            session.enterDesktop(viewOnly: viewOnly, selection: isFitted ? fittedSelection : .main)
+            isFitted = !viewOnly && session.preferences.fits(phone: isPhone) && session.info?.canCreateDisplay != false
+            // The computer changes its screen while the phone is still turning.
+            turning = opensInLandscape && portrait
+            fitted = selection(for: turning ? turned : area.size)
+            session.enterDesktop(viewOnly: viewOnly, selection: isFitted ? fitted : .main)
+        } else if turning, portrait {
+            // Still on its way.
         } else if isFitted {
+            turning = false
+            if isPhone { UserDefaults.standard.set(portrait, forKey: "desktopPortrait") }
             // Wait for the rotation to finish: every step would resize the computer's screen.
             refit?.cancel()
-            guard area.size != fittedArea else { return }
             refit = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
                 guard let self, !Task.isCancelled, isFitted else { return }
-                fittedArea = viewport.area.size
-                session.show(fittedSelection)
+                showFitted()
             }
         }
     }
 
-    private var fittedSelection: DisplaySelection { session.preferences.fittedText.selection(for: viewport.area.size, phone: isPhone) }
+    private func selection(for size: CGSize) -> DisplaySelection { session.preferences.fittedText.selection(for: size, phone: isPhone) }
+
+    private func showFitted() {
+        let new = selection(for: viewport.area.size)
+        guard new != fitted else { return }
+        fitted = new
+        session.show(new)
+    }
 
     func setFitted(_ on: Bool) {
         isFitted = on
-        fittedArea = viewport.area.size
-        session.change { $0.fitted = on }
-        session.show(on ? fittedSelection : .main)
+        session.change { $0.fit = on }
+        fitted = .main
+        if on { showFitted() } else { session.show(.main) }
         if !on, isPhone { Orientation.request(.landscape) }
     }
 
     func setFittedText(_ size: FittedText) {
         session.change { $0.fittedText = size }
-        if isFitted { session.show(fittedSelection) }
+        if isFitted { showFitted() }
     }
 
     func show(_ display: DisplayInfo) {
         if display.isVirtual { return }
-        if isFitted { isFitted = false; session.change { $0.fitted = false } }
+        if isFitted { isFitted = false; session.change { $0.fit = false } }
         session.show(.physical(display.id))
     }
 
+    /// The computer could not make a fitted screen and shows its own.
+    func checkFitted() {
+        guard isFitted, let shown = session.displays.first(where: { $0.id == session.currentDisplay }), !shown.isVirtual else { return }
+        isFitted = false
+        say("这台电脑没能换成适合手机的屏幕，先显示原来的桌面")
+    }
+
     func leave() {
+        leaving = true
         refit?.cancel()
         pip.stop()
         session.leaveDesktop()
@@ -186,11 +232,22 @@ final class DesktopModel {
     }
 
     func openKeyboard(_ tab: KeyboardTab?) {
+        openedByTap = false
         guard keyboard != tab else { return }
         if (keyboard == .text) != (tab == .text) { session.setSoftKeyboard(tab == .text) }
         keyboard = tab
         if tab == nil { sticky = [:]; composing = "" }
         panelOpen = false
+    }
+
+    private func textFocus(_ on: Bool) {
+        guard pointerMode == .touch, keyboardFollowsTaps else { return }
+        if on, keyboard == nil, !panelOpen {
+            openKeyboard(.text)
+            openedByTap = true
+        } else if !on, openedByTap {
+            openKeyboard(nil)
+        }
     }
 
     func keyboardCovers(_ height: CGFloat) {
@@ -218,21 +275,36 @@ final class DesktopModel {
 
     func perform(_ actions: [TouchAction]) {
         for action in actions { perform(action) }
-        interpreter.settings.zoomed = viewport.isZoomed
     }
+
+    /// How far a tap may miss, in the computer's points.
+    private var reach: UInt8 { UInt8(min(max(16 / viewport.scale, 8), 30)) }
+
+    private func tap(_ p: CGPoint, count: Int) {
+        onMark?(.tap(p))
+        let at = viewport.unit(at: p)
+        if session.info?.touch == true {
+            withModifiers([.tap(at, clicks: UInt8(count), reach: reach)])
+        } else {
+            click(.left, at: at, count: UInt8(count))
+        }
+    }
+
+    var showsPointer: Bool { pointerMode == .pointer || usesPointerDevice }
 
     private func perform(_ action: TouchAction) {
         switch action {
+        case .click(let at?, let count) where pointerMode == .touch: tap(at, count: count)
         case .click(let at, let count): click(.left, at: unit(at), count: UInt8(count))
         case .rightClick(let at):
             impact.impactOccurred(intensity: 0.6)
+            onMark?(.lift)
             click(.right, at: unit(at))
         case .press(let at):
-            pressed = true
             session.send(.button(.left, down: true, clicks: 1, at: unit(at)))
-        case .drag(let to), .hover(let to): session.send(.move(viewport.unit(at: to)))
+        case .drag(let to): session.send(.move(viewport.unit(at: to)))
         case .release:
-            pressed = false
+            onMark?(.lift)
             session.send(.button(.left, down: false, clicks: 1, at: session.cursorPosition))
         case .movePointer(let d):
             let f = viewport.frame, from = session.cursorPosition
@@ -243,15 +315,21 @@ final class DesktopModel {
         case .scrollBegan(let at):
             if let at { session.send(.move(viewport.unit(at: at))) }
             session.send(.scroll(dx: 0, dy: 0, phase: .began))
+        case .slideBegan(let at):
+            push = Push(at: at)
+            grab = false
+            if !viewport.overflows { openPush(atStart: true) }
+        case .slide(let d): slide(by: d)
+        case .slideEnded(let velocity):
+            guard let p = push else { return }
+            push = nil
+            if p.opened { session.send(.scroll(dx: 0, dy: 0, phase: .ended)) }
+            coast(velocity, scrolls: p.opened)
         case .scroll(let d): scroll(d, .changed)
         case .scrollEnded(let velocity):
             session.send(.scroll(dx: 0, dy: 0, phase: .ended))
-            if let motion = Momentum(velocity: velocity) {
-                momentum = (motion, true)
-                session.send(.scroll(dx: 0, dy: 0, phase: .momentumBegan))
-            }
+            coast(velocity, scrolls: true)
         case .pan(let d): viewport.pan(by: d)
-        case .panEnded(let velocity): momentum = Momentum(velocity: velocity).map { ($0, false) }
         case .zoom(let factor, let at): viewport.zoom(by: factor, at: at)
         case .threeFingerSwipe(let direction):
             impact.impactOccurred()
@@ -262,8 +340,55 @@ final class DesktopModel {
             case .right: session.perform(.spaceLeft)
             }
         case .threeFingerTap: openKeyboard(keyboard == nil ? .text : nil)
-        case .armed: impact.impactOccurred()
+        case .armed:
+            impact.impactOccurred()
+            onMark?(.hold)
         }
+    }
+
+    private func openPush(atStart: Bool) {
+        guard let p = push else { return }
+        push?.opened = true
+        let at = viewport.unit(at: p.at)
+        if atStart, session.info?.touch == true {
+            session.send(.slide(at))
+        } else {
+            session.send([.move(at), .scroll(dx: 0, dy: 0, phase: .began)])
+        }
+    }
+
+    private func slide(by d: CGPoint) {
+        guard var p = push else { return }
+        p.at.x += d.x
+        p.at.y += d.y
+        var rest = d
+        if !p.opened {
+            let left = viewport.pan(by: d)
+            p.spill.x += left.x
+            p.spill.y += left.y
+            push = p
+            // The slack keeps a slightly crooked pan from scrolling sideways.
+            guard hypot(p.spill.x, p.spill.y) > 12 else { return }
+            openPush(atStart: false)
+            rest = left
+        } else {
+            push = p
+        }
+        scroll(rest, .changed)
+    }
+
+    /// The computer took hold of a slider or a window: a flick must not run on.
+    private func grabbed() {
+        impact.impactOccurred(intensity: 0.7)
+        if push != nil { grab = true } else { momentum = nil }
+    }
+
+    private func coast(_ velocity: CGPoint, scrolls: Bool) {
+        defer { grab = false }
+        guard !grab, let motion = Momentum(velocity: velocity) else { return }
+        momentum = motion
+        coastScrolls = scrolls
+        if scrolls { session.send(.scroll(dx: 0, dy: 0, phase: .momentumBegan)) }
     }
 
     /// Content follows the finger one to one, whatever the zoom.
@@ -275,16 +400,16 @@ final class DesktopModel {
     var isCoasting: Bool { momentum != nil }
 
     func stopMomentum() {
-        guard let m = momentum else { return }
+        guard momentum != nil else { return }
         momentum = nil
-        if m.scrolls { session.send(.scroll(dx: 0, dy: 0, phase: .momentumEnded)) }
+        if coastScrolls { session.send(.scroll(dx: 0, dy: 0, phase: .momentumEnded)) }
     }
 
     func step(_ dt: TimeInterval) {
         guard var m = momentum else { return }
-        if let d = m.motion.step(dt) {
+        if let d = m.step(dt) {
             momentum = m
-            if m.scrolls { scroll(d, .momentumChanged) } else { viewport.pan(by: d) }
+            if coastScrolls { scroll(d, .momentumChanged) } else { viewport.pan(by: d) }
         } else {
             stopMomentum()
         }
@@ -314,7 +439,8 @@ enum Orientation {
         attempt = Task {
             for _ in 0..<15 {
                 guard !Task.isCancelled, let scene, !mask.contains(scene.interfaceOrientation.mask) else { return }
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { log.debug("rotation refused: \($0, privacy: .public)") }
+                // When the system takes too long it reports from a background queue.
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { @Sendable [log] error in log.debug("rotation refused: \(error, privacy: .public)") }
                 try? await Task.sleep(for: .milliseconds(120))
             }
         }

@@ -190,7 +190,7 @@ enum Desktop {
         }
     }
 
-    static var isLocked: Bool {
+    nonisolated static var isLocked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 }

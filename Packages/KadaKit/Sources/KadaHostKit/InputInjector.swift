@@ -12,6 +12,20 @@ final class InputInjector: @unchecked Sendable {
     private var point = CGPoint.zero
     /// Fractions of a pixel left over from earlier scroll events.
     private var scrollRest = CGPoint.zero
+    private let elements = ScreenElements()
+    private struct Slide {
+        enum Axis { case undecided, horizontal, vertical, free }
+        var drags: Bool
+        var axis = Axis.undecided
+        var travelled = CGPoint.zero
+    }
+    /// The finger slide in progress, until its momentum has run out.
+    private var slide: Slide?
+    /// Reports whether a tap ended up in a text field.
+    var onTextFocus: (@Sendable (Bool) -> Void)?
+    var onGrab: (@Sendable () -> Void)?
+    private let focusQueue = DispatchQueue(label: "kada.focus", qos: .userInitiated)
+    private let taps = Counter()
     /// Global bounds of the shared display in points.
     var bounds = CGRect.zero
 
@@ -28,7 +42,7 @@ final class InputInjector: @unchecked Sendable {
     }
 
     func handle(_ event: InputEvent) {
-        if DryRun.skip("input \(event)") { return }
+        if DryRun.skip("input \(event)") { rehearse(event); return }
         switch event {
         case .move(let p): move(to: global(p))
         case .moveRelative(let dx, let dy):
@@ -41,6 +55,53 @@ final class InputInjector: @unchecked Sendable {
             if let code = KeyMap.macKeyCode(usage: usage) { key(code, isDown) }
         case .text(let text): type(text)
         case .releaseAll: releaseAll()
+        case .tap(let p, let count, let reach): tap(global(p), count, reach)
+        case .slide(let p): beginSlide(global(p))
+        }
+    }
+
+    private func rehearse(_ event: InputEvent) {
+        switch event {
+        case .tap(let p, _, let reach):
+            let to = elements.tap(at: global(p), reach: Double(reach))
+            _ = DryRun.skip("tap \(global(p)) → \(to)")
+            reportFocus(after: to)
+        case .slide(let p): _ = DryRun.skip("slide \(global(p)) \(elements.grabs(at: global(p)) ? "拖动" : "滚动")")
+        default: break
+        }
+    }
+
+    // MARK: Fingers
+
+    private func tap(_ p: CGPoint, _ count: UInt8, _ reach: UInt8) {
+        let to = elements.tap(at: p, reach: Double(reach))
+        press(.left, true, count, to)
+        press(.left, false, count, to)
+        reportFocus(after: to)
+    }
+
+    private func reportFocus(after to: CGPoint) {
+        guard let onTextFocus else { return }
+        let mine = taps.next()
+        // Focus moves once the app has handled the click; slow ones get a second look.
+        focusQueue.asyncAfter(deadline: .now() + .milliseconds(120)) { [elements, focusQueue, taps] in
+            guard taps.value == mine else { return }
+            if Desktop.isLocked || elements.tookFocus(at: to) { onTextFocus(true); return }
+            focusQueue.asyncAfter(deadline: .now() + .milliseconds(250)) {
+                if taps.value == mine { onTextFocus(elements.tookFocus(at: to)) }
+            }
+        }
+    }
+
+    private func beginSlide(_ p: CGPoint) {
+        let drags = elements.grabs(at: p)
+        slide = Slide(drags: drags)
+        if drags {
+            press(.left, true, 1, p)
+            onGrab?()
+        } else {
+            move(to: p)
+            wheel(0, 0, .began)
         }
     }
 
@@ -85,6 +146,31 @@ final class InputInjector: @unchecked Sendable {
     }
 
     private func scroll(_ dx: Double, _ dy: Double, _ phase: ScrollPhase) {
+        if phase == .began || phase == .none { slide = nil }
+        guard var s = slide else { wheel(dx, dy, phase); return }
+        defer { slide = s }
+        if s.drags {
+            if phase == .changed {
+                move(to: CGPoint(x: min(max(point.x + dx, bounds.minX), bounds.maxX - 1), y: min(max(point.y + dy, bounds.minY), bounds.maxY - 1)))
+            } else if phase == .ended {
+                press(.left, false, 1, point)
+            }
+            return
+        }
+        var (dx, dy) = (dx, dy)
+        if s.axis == .undecided, phase == .changed {
+            // A finger never slides quite straight; the content should.
+            s.travelled.x += dx
+            s.travelled.y += dy
+            let x = abs(s.travelled.x), y = abs(s.travelled.y)
+            guard hypot(x, y) > 4 else { return }
+            s.axis = y > x * 1.7 ? .vertical : x > y * 1.7 ? .horizontal : .free
+            (dx, dy) = (s.travelled.x, s.travelled.y)
+        }
+        wheel(s.axis == .vertical ? 0 : dx, s.axis == .horizontal ? 0 : dy, phase)
+    }
+
+    private func wheel(_ dx: Double, _ dy: Double, _ phase: ScrollPhase) {
         if phase == .began || phase == .none { scrollRest = .zero }
         let x = (dx + scrollRest.x).rounded(), y = (dy + scrollRest.y).rounded()
         scrollRest = CGPoint(x: dx + scrollRest.x - x, y: dy + scrollRest.y - y)
@@ -144,9 +230,18 @@ final class InputInjector: @unchecked Sendable {
     }
 
     func releaseAll() {
+        slide = nil
         for code in keysDown { key(code, false) }
         for b in down { if let button = MouseButton(rawValue: b) { press(button, false, 1, point) } }
     }
+}
+
+/// Tells a late answer that a newer tap has made it pointless.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func next() -> Int { lock.withLock { n += 1; return n } }
 }
 
 /// While the phone's own keyboard is up, text arrives already composed. A Chinese

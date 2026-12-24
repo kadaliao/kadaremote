@@ -136,6 +136,11 @@ final class StreamSession: @unchecked Sendable {
 
     func currentStats() -> StreamStats { queue.sync { stats } }
 
+    /// Set before `start`. What a finger's tap or slide turned out to do.
+    func watchTouch(focus: @escaping @Sendable (Bool) -> Void, grab: @escaping @Sendable () -> Void) {
+        inputQueue.async { [injector] in injector.onTextFocus = focus; injector.onGrab = grab }
+    }
+
     func inject(_ event: InputEvent) { inputQueue.async { [injector] in injector.handle(event) } }
 
     // MARK: Capture and encoding

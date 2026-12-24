@@ -9,6 +9,8 @@ kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--dry-run] [--dir
 kadactl probe ADDRESS [--port N] [--code CODE] [--seconds N] [--loss PERCENT] [--quality saver|standard|high|original]
               [--fit WxH] [--fps N] [--shot FILE] [--wiggle] [--rotate] [--dir PATH]
     以控制端身份连接，测量帧率、延迟和丢包恢复。--loss 会随机丢弃收到的包。
+kadactl touch X Y [X Y …] [--pid N] [--reach POINTS]
+    说明手指点在、滑过这些位置时会发生什么，不会真的点。
 kadactl status
     检查权限、Tailscale 和显示器。
 """
@@ -178,6 +180,13 @@ struct Main {
             let address = arguments.removeFirst()
             Task { do { try await runProbe(address) } catch { print(error.localizedDescription); exit(1) } }
         case "status": Task { await runStatus() }
+        case "touch":
+            let pid = option("--pid").flatMap(pid_t.init), reach = option("--reach").flatMap(Double.init) ?? 16
+            let n = arguments.compactMap(Double.init)
+            Task.detached {
+                for i in stride(from: 0, to: n.count - 1, by: 2) { print(TouchInspector.describe(CGPoint(x: n[i], y: n[i + 1]), reach: reach, pid: pid)) }
+                exit(0)
+            }
         default: print(usage); exit(command.isEmpty ? 0 : 64)
         }
         app.run()

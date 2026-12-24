@@ -22,5 +22,6 @@ let package = Package(
         .executableTarget(name: "kadactl", dependencies: ["KadaCore", "KadaClientKit", "KadaHostKit"]),
         .testTarget(name: "KadaCoreTests", dependencies: ["KadaCore"]),
         .testTarget(name: "KadaClientKitTests", dependencies: ["KadaClientKit"]),
+        .testTarget(name: "KadaHostKitTests", dependencies: ["KadaHostKit"]),
     ]
 )

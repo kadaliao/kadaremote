@@ -18,7 +18,7 @@ struct DesktopScreen: View {
             Surface(model: model).ignoresSafeArea().ignoresSafeArea(.keyboard)
             if session.stream == .starting || session.videoSize == .zero { opening }
             if session.stream == .interrupted { reconnecting }
-            if model.showsMouseButtons, model.keyboard == nil { MouseButtons(model: model) }
+            if model.pointerMode == .pointer, model.showsMouseButtons, model.keyboard == nil { MouseButtons(model: model) }
             ControlOverlay(model: model, close: leave)
             if let toast = model.toast { banner(toast, symbol: nil) }
             if session.screenLocked, session.stream == .live, model.keyboard == nil, !model.panelOpen { lockedHint }
@@ -33,9 +33,14 @@ struct DesktopScreen: View {
         } message: { Text(session.notice ?? "") }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            if model.isPhone, !session.preferences.fitted { Orientation.request(.landscape) }
+            if model.opensInLandscape { Orientation.request(.landscape) }
         }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onChange(of: session.route) { old, new in
+            guard let old, let new, old.kind != new.kind else { return }
+            model.say(new.kind == .relay ? "直连断了，改走中转" : "已经打通直连")
+        }
+        .onChange(of: session.stream) { _, new in if new == .live { model.checkFitted() } }
         .onChange(of: phase) { _, new in if new == .active { session.resume() } }
         .onChange(of: session.link) { _, new in if case .needsCode = new { leave() } }
     }
@@ -121,7 +126,7 @@ struct ControlOverlay: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: portrait ? .bottom : onRight ? .trailing : .leading)
                     .transition(.move(edge: portrait ? .bottom : onRight ? .trailing : .leading).combined(with: .opacity))
             } else if model.keyboard == nil {
-                Ball(stats: model.session.stats, live: model.session.stream == .live)
+                Ball(stats: model.session.stats, route: model.session.route, live: model.session.stream == .live)
                     .opacity(dragging ? 1 : 0.62)
                     .position(x: at.x + drag.width, y: at.y + drag.height)
                     .gesture(DragGesture(minimumDistance: 6)
@@ -149,6 +154,7 @@ struct ControlOverlay: View {
 
 private struct Ball: View {
     let stats: SessionStats
+    let route: Route?
     let live: Bool
 
     private var color: Color { !live ? .gray : stats.latency < 60 ? .green : stats.latency < 130 ? .yellow : .red }
@@ -159,7 +165,8 @@ private struct Ball: View {
             Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1)
             VStack(spacing: 0) {
                 Text(live && stats.latency > 0 ? "\(stats.latency)" : "–").font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
-                Text("ms").font(.system(size: 8)).foregroundStyle(.white.opacity(0.7))
+                Text(live ? route?.title ?? "ms" : "ms").font(.system(size: route == nil ? 8 : 9, weight: .medium))
+                    .foregroundStyle(route?.kind == .relay ? AnyShapeStyle(.orange) : AnyShapeStyle(.white.opacity(0.75)))
             }
             .foregroundStyle(.white)
             Circle().fill(color).frame(width: 7, height: 7).offset(x: 14, y: -14)
@@ -216,15 +223,21 @@ struct ControlPanel: View {
                     section("操作方式") {
                         Picker("操作方式", selection: $model.pointerMode) { ForEach(PointerMode.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
                         if model.pointerMode == .pointer {
+                            Text("屏幕当触控板用，手指移动电脑的光标。适合要点得特别准的时候。").font(.caption).foregroundStyle(.secondary)
                             HStack { Text("光标速度").font(.subheadline); Slider(value: $model.pointerSpeed, in: 0.5...2.5) }
+                            Toggle("显示鼠标按键", isOn: $model.showsMouseButtons).font(.subheadline)
                         } else {
-                            Toggle("单指滑动时移动光标（默认是滚动）", isOn: $model.slideMovesPointer).font(.subheadline)
+                            Text("点哪里就按哪里，滑动推着内容走，滑块和窗口标题栏直接拖。长按是右键，长按后拖动可以选文字、搬东西。").font(.caption).foregroundStyle(.secondary)
+                            Toggle("点输入框时自动弹出键盘", isOn: $model.keyboardFollowsTaps).font(.subheadline)
                         }
-                        Toggle("显示鼠标按键", isOn: $model.showsMouseButtons).font(.subheadline)
                     }
                     section("屏幕") { screens }
                     section("画质") { quality }
                     section("剪贴板与文件") { transferring }
+                    if let route = session.route {
+                        Text(route.detail + (route.kind == .relay ? "。延迟会高一些，Tailscale 会继续尝试直连。" : ""))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if session.info?.canControl == false {
                         Label("电脑没有给 KadaRemote 辅助功能权限，只能看不能操作。", systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.yellow)
                     }
@@ -245,7 +258,11 @@ struct ControlPanel: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.info?.name ?? "电脑").font(.headline).lineLimit(1)
-                Text("延迟 \(session.stats.latency) 毫秒").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                HStack(spacing: 5) {
+                    Text("延迟 \(session.stats.latency) 毫秒").foregroundStyle(.secondary).monospacedDigit()
+                    if let route = session.route { RouteBadge(route: route) }
+                }
+                .font(.caption)
             }
             Spacer()
             Button(role: .destructive, action: close) { Label("断开", systemImage: "xmark").font(.subheadline.weight(.medium)) }
@@ -341,12 +358,12 @@ struct ControlPanel: View {
             PasteButton(supportedContentTypes: [.plainText, .image]) { items in
                 guard let item = items.first else { return }
                 if item.canLoadObject(ofClass: UIImage.self) {
-                    _ = item.loadObject(ofClass: UIImage.self) { image, _ in
+                    _ = item.loadObject(ofClass: UIImage.self) { @Sendable image, _ in
                         guard let png = (image as? UIImage)?.pngData() else { return }
                         Task { @MainActor in model.paste(.png, png) }
                     }
                 } else {
-                    _ = item.loadObject(ofClass: String.self) { text, _ in
+                    _ = item.loadObject(ofClass: String.self) { @Sendable text, _ in
                         guard let text else { return }
                         Task { @MainActor in model.paste(.text, Data(text.utf8)) }
                     }

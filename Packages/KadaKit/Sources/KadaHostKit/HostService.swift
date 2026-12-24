@@ -215,7 +215,7 @@ public final class HostService {
                  addresses: addresses, macs: Machine.macAddresses(), displays: DisplayController.shared.displays(),
                  canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
                  canCreateDisplay: DisplayController.shared.canCreateDisplay,
-                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory())
+                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true)
     }
 }
 
@@ -301,6 +301,7 @@ final class HostConnection {
     private let clipboard = ClipboardMonitor()
     private let inputSource = InputSourceGuard()
     private var lockWatch: Task<Void, Never>?
+    private var routeWatch: Task<Void, Never>?
 
     init(link: ControlLink, host: HostService) {
         self.link = link
@@ -314,6 +315,8 @@ final class HostConnection {
     }
 
     func run() async {
+        watchRoute()
+        defer { routeWatch?.cancel() }
         do {
             for try await (message, attachment) in link.messages { handle(message, attachment) }
         } catch {}
@@ -367,9 +370,12 @@ final class HostConnection {
         }
         Power.wakeDisplay()
         do {
-            let display = try await DisplayController.shared.resolve(request.display, for: self)
+            let began = MonoClock.micros()
+            let display = try await opening(request.display)
+            let ready = MonoClock.micros()
             let stream = try host.makeStream(keys: link.keys, display: display, settings: request.settings)
             stream.onFailure = { [link] why in link.send(.failed(why)) }
+            stream.watchTouch(focus: { [link] on in link.send(.textFocus(on)) }, grab: { [link] in link.send(.slideGrabbed) })
             self.stream = stream
             try await stream.start()
             link.send(.sessionStarted(SessionStarted(connectionID: stream.id, displays: DisplayController.shared.displays(),
@@ -381,9 +387,19 @@ final class HostConnection {
             clipboard.start()
             watchLock()
             host.sessionStarted(self)
+            trace("进入 \(request.display)，显示器 \((ready - began) / 1000)ms，采集 \((MonoClock.micros() - ready) / 1000)ms")
         } catch {
             await stopStream()
             link.send(.failed(error.localizedDescription))
+        }
+    }
+
+    /// The computer's own screen is better than none when a fitted one can't be made.
+    private func opening(_ selection: DisplaySelection) async throws -> CGDirectDisplayID {
+        do { return try await DisplayController.shared.resolve(selection, for: self) } catch {
+            guard case .fitted = selection else { throw error }
+            trace("没有换成专属屏：\(error.localizedDescription)")
+            return try await DisplayController.shared.resolve(.main, for: self)
         }
     }
 
@@ -401,6 +417,21 @@ final class HostConnection {
     private func attempt(_ body: (StreamSession) async throws -> Void) async {
         guard let stream else { return }
         do { try await body(stream) } catch { link.send(.failed(error.localizedDescription)) }
+    }
+
+    /// Tailscale starts most connections through a relay and moves to a direct path when it finds one.
+    private func watchRoute() {
+        guard let address = link.remoteEndpoint.flatMap(SocketAddress.init(endpoint:)) else { return }
+        routeWatch = Task { [link] in
+            var sent: Route?, checks = 0
+            while !Task.isCancelled {
+                let now = address.isTailnet ? await TailscaleCLI.status()?.routes[address.ip] : Route(.local)
+                if let now, now != sent { sent = now; link.send(.route(now)); trace("\(link.peer.name) \(now.detail)") }
+                guard address.isTailnet else { return }
+                checks += 1
+                try? await Task.sleep(for: .seconds(checks < 10 ? 2 : 6))
+            }
+        }
     }
 
     private func watchLock() {

@@ -56,7 +56,14 @@ final class DesktopTests: XCTestCase {
         let screen = app.windows.firstMatch
         func at(_ x: Double, _ y: Double) -> XCUICoordinate { screen.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
         at(0.5, 0.5).tap()
-        wait(0.6)
+        // The only thing to tap on a lock screen is its password field, so the keyboard comes up.
+        let close = app.buttons["收起键盘"]
+        if app.buttons["unlock"].exists {
+            XCTAssert(close.waitForExistence(timeout: 3), "a tapped text field brings the keyboard")
+            wait(0.8)
+            shot("04-keyboard-by-tap")
+        }
+        if close.exists { close.tap(); wait(0.8) }
         at(0.5, 0.7).press(forDuration: 0.02, thenDragTo: at(0.5, 0.4))
         wait(1.5)
         at(0.3, 0.5).press(forDuration: 0.7, thenDragTo: at(0.4, 0.6))
@@ -68,9 +75,16 @@ final class DesktopTests: XCTestCase {
         ball.tap()
         wait(0.8)
         shot("06-panel")
+        // Phones start with a screen made for them; off and on again.
         app.buttons["适配手机"].firstMatch.tap()
-        wait(4)
-        shot("07-fitted-panel")
+        wait(3)
+        shot("07-own-screen")
+        at(0.2, 0.3).tap()
+        wait(0.5)
+        ball.tap()
+        wait(0.8)
+        app.buttons["适配手机"].firstMatch.tap()
+        wait(3)
         at(0.2, 0.3).tap()
         wait(1)
         shot("08-fitted")

@@ -103,6 +103,6 @@ final class HostModel {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         let bundle = Bundle.main.bundleURL
-        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { _, _ in Task { @MainActor in NSApp.terminate(nil) } }
+        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { @Sendable _, _ in Task { @MainActor in NSApp.terminate(nil) } }
     }
 }

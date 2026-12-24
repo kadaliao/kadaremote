@@ -31,6 +31,8 @@ public final class RemoteSession {
     public private(set) var currentDisplay: UInt32 = 0
     public private(set) var videoSize = CGSize.zero
     public private(set) var stats = SessionStats()
+    /// nil until the computer has told.
+    public private(set) var route: Route?
     public private(set) var cursorPosition = UnitPoint2D(x: 0.5, y: 0.5)
     public private(set) var cursorVisible = true
     public private(set) var cursorShape: CursorShape?
@@ -46,6 +48,8 @@ public final class RemoteSession {
     @ObservationIgnored public let surface = VideoSurface()
     /// Text or image that was just copied on the computer.
     @ObservationIgnored public var onClipboard: ((ClipboardKind, Data) -> Void)?
+    @ObservationIgnored public var onTextFocus: ((Bool) -> Void)?
+    @ObservationIgnored public var onSlideGrabbed: (() -> Void)?
 
     @ObservationIgnored private let store: DeviceStore
     @ObservationIgnored private let identity: DeviceIdentity
@@ -191,6 +195,7 @@ public final class RemoteSession {
     }
 
     private func dropped() {
+        route = nil
         control?.close()
         control = nil
         media?.stop()
@@ -240,6 +245,9 @@ public final class RemoteSession {
             cursorShape = shape
             cursorImage = CGImageSourceCreateWithData(attachment as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
         case .screenLocked(let locked): screenLocked = locked
+        case .textFocus(let on): onTextFocus?(on)
+        case .slideGrabbed: onSlideGrabbed?()
+        case .route(let new): route = new
         case .clipboard(let kind): onClipboard?(kind, attachment)
         case .failed(let why):
             notice = why
@@ -356,7 +364,7 @@ public final class RemoteSession {
         media?.send(events)
         for e in events {
             switch e {
-            case .move(let p), .button(_, _, _, let p):
+            case .move(let p), .button(_, _, _, let p), .tap(let p, _, _), .slide(let p):
                 // Shown at once; the host's own report arrives a round trip later.
                 cursorPosition = p
                 lastLocalMove = MonoClock.micros()

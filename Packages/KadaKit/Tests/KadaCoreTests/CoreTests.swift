@@ -83,6 +83,13 @@ import Testing
 }
 
 @Suite struct InputChannel {
+    @Test func fingersArriveAsSent() throws {
+        var tx = InputSender(), rx = InputReceiver()
+        let sent: [InputEvent] = [.tap(UnitPoint2D(x: 0, y: 1), clicks: 2, reach: 24), .slide(UnitPoint2D(x: 1, y: 0)), .scroll(dx: 1.5, dy: -20, phase: .changed), .releaseAll]
+        sent.forEach { tx.push($0) }
+        #expect(try rx.receive(tx.packet(now: 1, retransmitAfter: 10)!) == sent)
+    }
+
     @Test func survivesLossAndDuplicationInOrder() throws {
         var tx = InputSender(), rx = InputReceiver()
         var sent: [InputEvent] = [], got: [InputEvent] = []
@@ -285,6 +292,20 @@ actor Counter {
 }
 
 @Suite struct TailscaleParsing {
+    @Test func tellsDirectFromRelayed() throws {
+        let s = try TailscaleStatus(json: Data("""
+        {"BackendState":"Running","Peer":{
+          "a":{"TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"],"Active":true,"CurAddr":"203.0.113.7:4547","Relay":"tok"},
+          "b":{"TailscaleIPs":["100.64.0.3"],"Active":true,"CurAddr":"","Relay":"tok","PeerRelay":""},
+          "c":{"TailscaleIPs":["100.64.0.4"],"Active":true,"CurAddr":"","Relay":"tok","PeerRelay":"198.51.100.9:40000:vni:1"},
+          "d":{"TailscaleIPs":["100.64.0.5"],"Active":false,"CurAddr":"","Relay":"tok"}}}
+        """.utf8))
+        #expect(s.routes["100.64.0.2"] == Route(.direct) && s.routes["fd7a:115c:a1e0::2"] == Route(.direct))
+        #expect(s.routes["100.64.0.3"] == Route(.relay, via: "tok"))
+        #expect(s.routes["100.64.0.4"]?.kind == .relay)
+        #expect(s.routes["100.64.0.5"] == nil)
+    }
+
     @Test func readsStatusAndWhois() throws {
         let json = Data("""
         {"BackendState":"Running","Self":{"ID":"n1","HostName":"bogon","DNSName":"mbp.tail1.ts.net.","UserID":42,"TailscaleIPs":["100.64.0.1"]},

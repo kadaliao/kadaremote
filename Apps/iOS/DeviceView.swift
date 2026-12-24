@@ -62,13 +62,20 @@ struct DeviceView: View {
                     Button { enter(session) } label: {
                         ScreenPreview(image: session.thumbnail, dimmed: !ready)
                             .overlay { previewOverlay(device, session) }
+                            .overlay(alignment: .bottomTrailing) {
+                                if ready, let route = session.route {
+                                    RouteBadge(route: route).font(.caption.weight(.medium))
+                                        .padding(.horizontal, 9).padding(.vertical, 5)
+                                        .background(.black.opacity(0.55), in: .capsule).padding(10)
+                                }
+                            }
                     }
                     .buttonStyle(.plain).disabled(!ready).accessibilityIdentifier("enter").accessibilityLabel("进入桌面")
                     HStack(spacing: 0) {
                         action("文件传输", "folder") { showsFiles = true }
                         action("观看模式", "play.rectangle") { enter(session, viewOnly: true) }
-                        action(UIDevice.current.userInterfaceIdiom == .phone ? "适配手机" : "适配屏幕", "iphone.landscape", active: session.preferences.fitted) {
-                            session.change { $0.fitted.toggle() }
+                        action(UIDevice.current.userInterfaceIdiom == .phone ? "适配手机" : "适配屏幕", "iphone.landscape", active: fits(session)) {
+                            session.change { $0.fit = !fits(session) }
                         }
                         action("连接信息", "info.circle") { showsInfo = true }
                     }
@@ -77,7 +84,7 @@ struct DeviceView: View {
                 .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(.rect(cornerRadius: 20))
 
-                if session.preferences.fitted, ready {
+                if fits(session), ready {
                     Text("进入桌面时，电脑会换成适合这块屏幕的大小，断开后恢复。").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
                 }
                 if !session.apps.isEmpty { quickLaunch(session) }
@@ -87,6 +94,8 @@ struct DeviceView: View {
         }
         .background(Color(.systemGroupedBackground))
     }
+
+    private func fits(_ session: RemoteSession) -> Bool { session.preferences.fits(phone: UIDevice.current.userInterfaceIdiom == .phone) }
 
     private func action(_ title: String, _ symbol: String, active: Bool = false, run: @escaping () -> Void) -> some View {
         Button(action: run) { ActionTile(title: title, symbol: symbol, active: active) }.buttonStyle(.plain)
@@ -167,6 +176,7 @@ struct DeviceInfoView: View {
                 LabeledContent("名称", value: device.name)
                 LabeledContent("型号", value: device.model)
                 LabeledContent("系统", value: device.os)
+                if let route = session.route { LabeledContent("连接方式", value: route.detail) }
                 if let v = session.info?.appVersion { LabeledContent("KadaRemote 版本", value: v) }
                 Section("地址") { ForEach(device.addresses, id: \.self) { Text($0).font(.callout.monospaced()).textSelection(.enabled) } }
                 if let key = device.key {

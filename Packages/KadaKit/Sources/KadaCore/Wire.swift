@@ -44,6 +44,12 @@ public enum ControlMessage: Codable, Sendable {
     case displays([DisplayInfo], current: UInt32)
     case cursorShape(CursorShape)
     case screenLocked(Bool)
+    /// The last tap put the caret into a text field, or took it out.
+    case textFocus(Bool)
+    /// The current slide drags something instead of scrolling.
+    case slideGrabbed
+    /// Sent after connecting and whenever it changes.
+    case route(Route)
     case sessionEnded(reason: String)
     case failed(String)
 
@@ -58,6 +64,39 @@ public enum ControlMessage: Codable, Sendable {
     case fileEnd(id: String)
     case fileDone(id: String, path: String)
     case fileFailed(id: String, message: String)
+}
+
+/// How packets travel between the two devices.
+public struct Route: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        /// Same network, without Tailscale.
+        case local
+        /// Tailscale got through the routers in between.
+        case direct
+        /// Tailscale found no direct way and passes everything through a server.
+        case relay
+    }
+    public var kind: Kind
+    /// Which server, for `relay`.
+    public var via: String?
+
+    public init(_ kind: Kind, via: String? = nil) { self.kind = kind; self.via = via }
+
+    public var title: String {
+        switch kind {
+        case .local: "局域网"
+        case .direct: "直连"
+        case .relay: "中转"
+        }
+    }
+
+    public var detail: String {
+        switch kind {
+        case .local: "局域网直连，没有经过 Tailscale"
+        case .direct: "Tailscale 直连，没有经过中转"
+        case .relay: "Tailscale 中转" + (via.map { "（\($0)）" } ?? "") + "，没有打通直连"
+        }
+    }
 }
 
 public enum ClipboardKind: String, Codable, Sendable { case text, png }
@@ -80,14 +119,16 @@ public struct HostInfo: Codable, Sendable, Equatable {
     public var canCreateDisplay: Bool
     public var peers: [TailnetPeer]
     public var home: String
+    /// Understands `InputEvent.tap` and `.slide`; missing from hosts before 0.2.
+    public var touch: Bool?
 
     public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
                 displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
-                peers: [TailnetPeer], home: String) {
+                peers: [TailnetPeer], home: String, touch: Bool? = nil) {
         self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
         self.addresses = addresses; self.macs = macs; self.displays = displays
         self.canCapture = canCapture; self.canControl = canControl
-        self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home
+        self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch
     }
 }
 

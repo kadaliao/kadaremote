@@ -78,10 +78,13 @@ public struct DevicePreferences: Codable, Sendable, Equatable {
     public var fps = 60
     public var audio = true
     /// Open on a display made to fit this device instead of the computer's own.
-    public var fitted = false
+    /// nil until someone chooses: phones fit, larger screens don't.
+    public var fit: Bool?
     public var fittedText = FittedText.medium
 
     public init() {}
+
+    public func fits(phone: Bool = false) -> Bool { fit ?? phone }
 
     public func stream(viewOnly: Bool) -> StreamSettings {
         StreamSettings(maxDimension: quality.maxDimension, fps: quality == .saver ? min(fps, 30) : fps, maxKbps: quality.maxKbps, audio: audio, viewOnly: viewOnly)

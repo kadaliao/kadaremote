@@ -16,6 +16,9 @@ struct Surface: UIViewRepresentable {
 final class SurfaceView: UIView {
     private let model: DesktopModel
     private let cursor = CALayer()
+    /// Stays under a finger that holds or drags.
+    private let ring = CAShapeLayer()
+    private var finger = CGPoint.zero
     private var link: CADisplayLink?
     private var lastTick: CFTimeInterval = 0
     private var ids: [ObjectIdentifier: Int] = [:]
@@ -36,6 +39,17 @@ final class SurfaceView: UIView {
         layer.addSublayer(model.session.surface.layer)
         cursor.zPosition = 1
         layer.addSublayer(cursor)
+        ring.path = CGPath(ellipseIn: CGRect(x: -38, y: -38, width: 76, height: 76), transform: nil)
+        ring.fillColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        ring.strokeColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        ring.lineWidth = 2
+        ring.shadowOpacity = 0.5
+        ring.shadowRadius = 3
+        ring.shadowOffset = .zero
+        ring.zPosition = 2
+        ring.opacity = 0
+        layer.addSublayer(ring)
+        model.onMark = { [weak self] in self?.mark($0) }
         addSubview(keyInput)
         keyInput.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         keyInput.alpha = 0.011
@@ -81,7 +95,8 @@ final class SurfaceView: UIView {
         let safe = window.safeAreaInsets
         // Keep clear of the camera cutout; the home indicator may overlap in landscape.
         let landscape = bounds.width > bounds.height
-        model.areaChanged(bounds.inset(by: UIEdgeInsets(top: landscape ? 0 : safe.top, left: safe.left, bottom: landscape ? 0 : safe.bottom, right: safe.right)))
+        model.areaChanged(bounds.inset(by: UIEdgeInsets(top: landscape ? 0 : safe.top, left: safe.left, bottom: landscape ? 0 : safe.bottom, right: safe.right)),
+                          turned: CGSize(width: bounds.height - 2 * safe.top, height: bounds.width))
         placeLayers()
     }
 
@@ -108,15 +123,45 @@ final class SurfaceView: UIView {
                 cursor.minificationFilter = .trilinear
             }
             // On a phone a pointer drawn to scale would be a speck.
-            let scale = max(model.viewport.scale, model.pointerMode == .pointer ? 0.8 : 0.6)
+            let scale = max(model.viewport.scale, 0.8)
             let p = model.viewport.point(at: session.cursorPosition)
             let to = CGRect(x: p.x - shape.hotX * scale, y: p.y - shape.hotY * scale, width: shape.width * scale, height: shape.height * scale)
             if cursor.frame != to { cursor.frame = to }
-            cursor.isHidden = !session.cursorVisible
+            cursor.isHidden = !session.cursorVisible || !model.showsPointer
         } else {
             cursor.isHidden = true
         }
         CATransaction.commit()
+    }
+
+    /// Shows that a touch was taken, before the picture can.
+    private func mark(_ mark: TouchMark) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        switch mark {
+        case .tap(let p):
+            let dot = CAShapeLayer()
+            dot.path = CGPath(ellipseIn: CGRect(x: -16, y: -16, width: 32, height: 32), transform: nil)
+            dot.fillColor = UIColor.white.withAlphaComponent(0.45).cgColor
+            dot.strokeColor = UIColor.black.withAlphaComponent(0.25).cgColor
+            dot.lineWidth = 1
+            dot.zPosition = 2
+            dot.position = p
+            dot.opacity = 0
+            layer.addSublayer(dot)
+            let grow = CABasicAnimation(keyPath: "transform.scale"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
+            (grow.fromValue, grow.toValue, fade.fromValue, fade.toValue) = (0.5, 1.25, 1, 0)
+            both.animations = [grow, fade]
+            both.duration = 0.28
+            both.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            dot.add(both, forKey: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { dot.removeFromSuperlayer() }
+        case .hold:
+            ring.position = finger
+            ring.opacity = 1
+        case .lift: ring.opacity = 0
+        }
     }
 
     // MARK: Fingers and mouse buttons
@@ -125,7 +170,9 @@ final class SurfaceView: UIView {
         if model.panelOpen { model.panelOpen = false }
         for t in touches {
             let key = ObjectIdentifier(t)
-            if t.type == .indirectPointer { pressPointer(t, event); continue }
+            if t.type == .indirectPointer { model.usesPointerDevice = true; pressPointer(t, event); continue }
+            model.usesPointerDevice = false
+            if event?.allTouches?.count == 1 { finger = t.location(in: self) }
             if model.isCoasting { model.stopMomentum(); swallowed.insert(key); continue }
             nextID += 1
             ids[key] = nextID
@@ -146,6 +193,12 @@ final class SurfaceView: UIView {
             }
             if let id = ids[key] { moves.append((id, t.location(in: self))); time = t.timestamp }
         }
+        if let first = moves.min(by: { $0.id < $1.id }), ring.opacity > 0 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.position = first.to
+            CATransaction.commit()
+        }
         if !moves.isEmpty { model.perform(model.interpreter.moved(moves, now: time)) }
     }
 
@@ -164,6 +217,7 @@ final class SurfaceView: UIView {
         for t in touches { ids[ObjectIdentifier(t)] = nil; swallowed.remove(ObjectIdentifier(t)) }
         for b in pointerButtons.values { model.hold(b, false) }
         pointerButtons = [:]
+        mark(.lift)
         model.perform(model.interpreter.cancelled())
     }
 
@@ -176,7 +230,7 @@ final class SurfaceView: UIView {
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
-        if g.state == .began || g.state == .changed { model.session.send(.move(model.viewport.unit(at: g.location(in: self)))) }
+        if g.state == .began || g.state == .changed { model.usesPointerDevice = true; model.session.send(.move(model.viewport.unit(at: g.location(in: self)))) }
     }
 
     @objc private func wheeled(_ g: UIPanGestureRecognizer) {

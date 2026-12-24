@@ -10,7 +10,7 @@ struct Hand {
     var now: TimeInterval = 10
     var out: [TouchAction] = []
 
-    init(_ mode: PointerMode, zoomed: Bool = false) { i.settings.mode = mode; i.settings.zoomed = zoomed }
+    init(_ mode: PointerMode) { i.settings.mode = mode }
 
     mutating func wait(_ t: TimeInterval) {
         if let d = i.deadline, d <= now + t { out += i.tick(now: d) }
@@ -66,13 +66,13 @@ struct Hand {
         #expect(h.out.suffix(2) == [.drag(to: CGPoint(x: 140, y: 40)), .release])
     }
 
-    @Test func slideScrollsAndThrows() {
+    @Test func slidePushesAndThrows() {
         var h = Hand(.touch)
         h.down(1, 100, 300)
         h.slide([(1, CGPoint(x: 100, y: 300), CGPoint(x: 100, y: 200))]); h.up(1)
-        #expect(h.out[0] == .scrollBegan(at: CGPoint(x: 100, y: 300)))
-        #expect(h.sum { if case .scroll(let d) = $0 { d } else { nil } }.y < -80)
-        guard case .scrollEnded(let v)? = h.out.last else { Issue.record("no end"); return }
+        #expect(h.out[0] == .slideBegan(at: CGPoint(x: 100, y: 300)))
+        #expect(h.sum { if case .slide(let d) = $0 { d } else { nil } }.y < -80)
+        guard case .slideEnded(let v)? = h.out.last else { Issue.record("no end"); return }
         #expect(v.y < -800)
     }
 
@@ -80,15 +80,20 @@ struct Hand {
         var h = Hand(.touch)
         h.down(1, 100, 300)
         h.slide([(1, CGPoint(x: 100, y: 300), CGPoint(x: 100, y: 200))]); h.wait(0.2); h.up(1)
-        #expect(h.out.last == .scrollEnded(velocity: .zero))
+        #expect(h.out.last == .slideEnded(velocity: .zero))
     }
 
-    @Test func slideMovesThePictureWhenZoomed() {
-        var h = Hand(.touch, zoomed: true)
+    @Test func aSecondFingerEndsTheSlide() {
+        var h = Hand(.touch)
         h.down(1, 100, 100)
-        h.slide([(1, CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 100))]); h.up(1)
-        #expect(h.sum { if case .pan(let d) = $0 { d } else { nil } }.x > 45)
-        #expect(!h.out.contains { if case .scroll = $0 { true } else { false } })
+        h.slide([(1, CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 100))]); h.down(2, 200, 100)
+        #expect(h.out.last == .slideEnded(velocity: .zero))
+    }
+
+    @Test func neverMovesAPointer() {
+        var h = Hand(.touch)
+        h.down(1, 100, 100); h.slide([(1, CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 180))]); h.up(1)
+        #expect(!h.out.contains { if case .movePointer = $0 { true } else { false } })
     }
 }
 
@@ -99,8 +104,8 @@ struct Hand {
         #expect(h.out == [.rightClick(at: mode == .touch ? CGPoint(x: 130, y: 100) : nil)])
     }
 
-    @Test func parallelFingersScrollEvenWhenZoomed() {
-        var h = Hand(.touch, zoomed: true)
+    @Test func parallelFingersScroll() {
+        var h = Hand(.touch)
         h.down(1, 100, 200); h.down(2, 160, 205)
         h.slide([(1, CGPoint(x: 100, y: 200), CGPoint(x: 103, y: 120)), (2, CGPoint(x: 160, y: 205), CGPoint(x: 166, y: 122))])
         h.up(1); h.up(2)
@@ -204,6 +209,10 @@ struct Hand {
     @Test func panStopsAtTheEdges() {
         var v = make()
         v.zoom(by: 4, at: CGPoint(x: 460, y: 200))
+        #expect(!make().overflows && v.overflows)
+        let left = v.pan(by: CGPoint(x: 9999, y: 9999))
+        #expect(left.x > 0 && left.y > 9000)
+        #expect(v.pan(by: CGPoint(x: -20, y: -10)) == .zero)
         v.pan(by: CGPoint(x: 9999, y: 9999))
         #expect(abs(v.frame.minX - 60) < 0.01 && abs(v.frame.minY) < 0.01)
         v.pan(by: CGPoint(x: -99999, y: -99999))

@@ -45,10 +45,17 @@ public struct Viewport: Sendable, Equatable {
         return CGPoint(x: f.minX + u.x * f.width, y: f.minY + u.y * f.height)
     }
 
-    public mutating func pan(by d: CGPoint) {
+    /// Part of the picture lies outside the visible area, so there is something to move.
+    public var overflows: Bool { size.width > visible.width + 1 || size.height > visible.height + 1 }
+
+    /// Returns what was left over because an edge was reached.
+    @discardableResult
+    public mutating func pan(by d: CGPoint) -> CGPoint {
+        let before = offset
         offset.x += d.x
         offset.y += d.y
         clamp()
+        return CGPoint(x: d.x - (offset.x - before.x), y: d.y - (offset.y - before.y))
     }
 
     /// Zooms while the content under `anchor` stays put.

@@ -50,7 +50,7 @@ final class MacDesktop {
         viewport.area = area
         if !started {
             started = true
-            isFitted = session.preferences.fitted
+            isFitted = session.preferences.fits()
             fittedArea = area.size
             session.enterDesktop(viewOnly: viewOnly, selection: isFitted ? fittedSelection : .main)
         } else if isFitted {
@@ -71,7 +71,7 @@ final class MacDesktop {
     func setFitted(_ on: Bool) {
         isFitted = on
         fittedArea = viewport.area.size
-        session.change { $0.fitted = on }
+        session.change { $0.fit = on }
         session.show(on ? fittedSelection : .main)
     }
 
@@ -81,7 +81,7 @@ final class MacDesktop {
     }
 
     func show(_ display: DisplayInfo) {
-        if isFitted { isFitted = false; session.change { $0.fitted = false } }
+        if isFitted { isFitted = false; session.change { $0.fit = false } }
         session.show(.physical(display.id))
     }
 
@@ -141,7 +141,7 @@ struct DesktopWindow: View {
 
     private func subtitle(_ m: MacDesktop) -> String {
         guard m.session.stream == .live, m.session.stats.latency > 0 else { return "" }
-        return "\(m.session.stats.latency) 毫秒，\(m.session.stats.fps) 帧"
+        return (m.session.route.map { $0.title + "，" } ?? "") + "\(m.session.stats.latency) 毫秒，\(m.session.stats.fps) 帧"
     }
 
     private func content(_ desktop: MacDesktop) -> some View {
@@ -162,7 +162,7 @@ struct DesktopWindow: View {
         .environment(\.colorScheme, .dark)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for p in providers {
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                _ = p.loadObject(ofClass: URL.self) { @Sendable url, _ in
                     guard let url else { return }
                     Task { @MainActor in desktop.files.upload(url); desktop.say("正在发送 \(url.lastPathComponent)，会放到对方的“下载”文件夹") }
                 }
@@ -228,6 +228,7 @@ private struct DesktopToolbar: ToolbarContent {
                 Toggle("仅观看", isOn: Binding(get: { session.viewOnly }, set: { session.setViewOnly($0) }))
                 Toggle("同步剪贴板", isOn: $model.syncsClipboard)
                 Divider()
+                if let route = session.route { Text(route.detail) }
                 Text("\(session.stats.width)×\(session.stats.height)，\(String(format: "%.1f", Double(session.stats.kbps) / 1000)) Mbps，丢包 \(String(format: "%.1f", Double(session.stats.lossPermille) / 10))%")
             }
             Button("文件传输", systemImage: "folder") { model.showsFiles = true }

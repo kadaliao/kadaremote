@@ -2,17 +2,18 @@
 <h1 align="center">KadaRemote</h1>
 <p align="center">原生的远程桌面，走 Tailscale 或局域网，在手机上也好用。</p>
 
-Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是控制端。没有账号，没有中转服务器，画面和操作全程端到端加密。
+Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是控制端。没有自己的账号系统和中转服务器，画面和操作全程端到端加密。
 
+- **真的是触屏**：点哪里就按哪里，滑动推着内容走，滑块和窗口直接拖，点输入框自动弹键盘。没点准时自动落到旁边的按钮上。
 - **适配手机**：电脑换成一块和手机同比例的屏幕，字大小合适，横竖屏都铺满，断开后恢复原样。
-- **悬浮球**：直接显示延迟，点开是控制中心，键盘、调度中心、画质、文件都在里面。
+- **悬浮球**：直接显示延迟，以及现在是直连还是中转，点开是控制中心，键盘、调度中心、画质、文件都在里面。
 - **三种键盘**：系统输入法（支持中文组字）、快捷键、完整的电脑键盘。
 - **差网络也清楚**：丢的包先用冗余补，补不上再重传，不靠降画质硬扛。
 - 还有声音、剪贴板同步、文件传输、多显示器和自动重连。
 
 ## 安装
 
-**Mac**（macOS 15 起，Apple 芯片和 Intel 都支持）：从 [Releases](https://github.com/kadaliao/kadaremote/releases/latest) 下载 dmg，把 KadaRemote 拖进“应用程序”。
+**Mac**（macOS 15 起，Apple 芯片和 Intel 都支持）：从 [Releases](https://github.com/kadaliao/kadaremote/releases/latest) 下载 dmg，把 KadaRemote 拖进“应用程序”。也可以用 Homebrew：`brew install --cask kadaliao/tap/kadaremote`。
 
 **iPhone / iPad**（iOS 18 起）：还没有上架，要用 Xcode 自己装，见下面的[构建](#构建)。
 
@@ -24,6 +25,11 @@ Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是�
 
 电脑锁屏时也能连上，看到的是锁屏界面。电脑重启后要先在本机登录一次，才能再远程连上。
 
+## 直连还是中转
+
+跨网络时由 Tailscale 打洞。打通了是直连，延迟最低；打不通时 Tailscale 会改走中转，延迟高一些，但照样能用。
+悬浮球上会写着“直连”“中转”或“局域网”，控制中心和“连接信息”里有详细说明。
+
 ## 谁能连上
 
 Mac App 打开后默认允许被控，这些都能在“本机”页改：
@@ -34,10 +40,13 @@ Mac App 打开后默认允许被控，这些都能在“本机”页改：
 
 ## 目前的状态
 
-这是第一个版本。整套流程在一台 Mac 和 iPhone 模拟器之间测过，下面这些还没有充分验证：
+还在早期。整套流程在 Mac mini 和 iPhone 模拟器之间自动测过，真 iPhone 也能经局域网和 Tailscale 直连用起来。下面这些还没有充分验证：
 
-- 真 iPhone 和真实的跨网络连接
+- 自带屏幕或接着显示器的 Mac 上的“适配手机”
+- 经 Tailscale 中转时的体验
 - 从手机发送文件、小窗、远程开机
+
+有些 App 不提供控件信息（例如微信和一部分 Electron 应用），在里面点哪算哪，键盘可能不会自动弹出，可以从悬浮球里打开。
 
 遇到问题请提 [issue](https://github.com/kadaliao/kadaremote/issues)。
 
@@ -66,6 +75,7 @@ kadactl host                                    # 当被控端
 kadactl probe 100.64.0.2 --code K7PM2QXR        # 连过去，显示帧率、延迟、丢包
 kadactl probe 100.64.0.2 --loss 15              # 模拟 15% 丢包
 kadactl status                                  # 显示器、权限、Tailscale 状态
+kadactl touch 400 300                           # 看手指点在这里会按到什么，只看不点
 ```
 
 设计和取舍见 [docs/design.md](docs/design.md)。“适配手机”用到了 macOS 的私有接口 `CGVirtualDisplay`，系统更新后有可能失效。

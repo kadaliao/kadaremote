@@ -7,11 +7,14 @@ public struct TailscaleStatus: Sendable, Equatable {
     public var selfAddresses: [String]
     public var selfDNSName: String
     public var peers: [TailnetPeer]
+    /// How each peer that is being talked to is reached, by its Tailscale address.
+    public var routes: [String: Route]
 
     public init(json: Data) throws {
         struct Node: Decodable {
             var ID: String?, HostName: String?, DNSName: String?, OS: String?
             var UserID: Int64?, TailscaleIPs: [String]?, Online: Bool?, ShareeNode: Bool?
+            var Active: Bool?, CurAddr: String?, Relay: String?, PeerRelay: String?
         }
         struct Status: Decodable {
             var BackendState: String?
@@ -23,6 +26,14 @@ public struct TailscaleStatus: Sendable, Equatable {
         selfUserID = s.`Self`?.UserID
         selfAddresses = s.`Self`?.TailscaleIPs ?? []
         selfDNSName = Self.trimDot(s.`Self`?.DNSName ?? "")
+        routes = [:]
+        for node in (s.Peer ?? [:]).values where node.Active == true {
+            // `Relay` names the peer's nearest server even while the connection is direct.
+            let route: Route = if node.CurAddr?.isEmpty == false { Route(.direct) }
+                else if let peer = node.PeerRelay, !peer.isEmpty { Route(.relay, via: peer) }
+                else { Route(.relay, via: node.Relay.flatMap { $0.isEmpty ? nil : $0 }) }
+            for ip in node.TailscaleIPs ?? [] { routes[ip] = route }
+        }
         peers = (s.Peer ?? [:]).values.compactMap { node -> TailnetPeer? in
             guard node.ShareeNode != true, let ip = node.TailscaleIPs?.first else { return nil }
             let dns = Self.trimDot(node.DNSName ?? "")

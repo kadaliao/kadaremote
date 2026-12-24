@@ -17,6 +17,18 @@ struct StatusChip: View {
     }
 }
 
+/// Whether the connection is direct or goes through a relay.
+struct RouteBadge: View {
+    let route: Route
+
+    var body: some View {
+        Label(route.title, systemImage: route.kind == .relay ? "arrow.triangle.branch" : "arrow.left.and.right")
+            .labelStyle(.titleAndIcon).imageScale(.small)
+            .foregroundStyle(route.kind == .relay ? .orange : .green)
+            .accessibilityLabel(route.detail)
+    }
+}
+
 /// The computer's last picture, or a drawn stand-in before there is one.
 struct ScreenPreview: View {
     let image: CGImage?

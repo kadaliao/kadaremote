@@ -24,6 +24,11 @@ public enum InputEvent: Sendable, Equatable {
     /// For games that read mouse deltas.
     case moveRelative(dx: Int16, dy: Int16)
     case releaseAll
+    /// A finger tapped here. The host picks the control that was meant within `reach` points.
+    case tap(UnitPoint2D, clicks: UInt8, reach: UInt8)
+    /// A finger starts to slide here; `scroll` events follow. The host scrolls, or drags
+    /// when the finger is on something that is made to be moved.
+    case slide(UnitPoint2D)
 
     static let maxTextBytes = 240
 
@@ -49,6 +54,10 @@ public enum InputEvent: Sendable, Equatable {
             w.u8(6); w.i16(dx); w.i16(dy)
         case .releaseAll:
             w.u8(7)
+        case .tap(let p, let clicks, let reach):
+            w.u8(8); point(p); w.u8(clicks); w.u8(reach)
+        case .slide(let p):
+            w.u8(9); point(p)
         }
     }
 
@@ -69,6 +78,10 @@ public enum InputEvent: Sendable, Equatable {
         case 5: return .text(String(decoding: try r.bytes(Int(try r.u8())), as: UTF8.self))
         case 6: return .moveRelative(dx: try r.i16(), dy: try r.i16())
         case 7: return .releaseAll
+        case 8:
+            let p = try point(&r)
+            return .tap(p, clicks: try r.u8(), reach: try r.u8())
+        case 9: return .slide(try point(&r))
         default: throw ShortPacket()
         }
     }
