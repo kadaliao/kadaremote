@@ -18,6 +18,9 @@ public enum DryRun {
     /// Receives a copy of the host's log lines.
     nonisolated(unsafe) public static var trace: (@Sendable (String) -> Void)?
 
+    /// Opens terminals in place of the user's own password. They run a plain shell.
+    public static let password = "dry-run"
+
     static func skip(_ what: @autoclosure () -> String) -> Bool {
         guard let log else { return false }
         log(what())

@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CryptoKit
 import KadaCore
 import Network
 import Observation
@@ -26,22 +27,41 @@ public final class HostService {
         public var since: Date
     }
 
+    /// A shell opened from another device. It goes on while nobody is looking.
+    public struct ActiveTerminal: Identifiable, Sendable, Equatable {
+        public let id: String
+        public var name: String
+        public var since: Date
+    }
+
     public private(set) var state = State.stopped
     public private(set) var sessions: [ActiveSession] = []
+    public private(set) var terminals: [ActiveTerminal] = []
     public private(set) var trusted: [TrustedDevice]
     public private(set) var pairingCode = PairingCode.random()
     public private(set) var pairingCodeExpires = Date.now + codeLifetime
     public private(set) var tailscale: TailscaleStatus?
     public var options: Options { didSet { if options != oldValue, state == .running { restart() } } }
+    /// Trusted devices may open a shell, with the login password. It works while the computer
+    /// is locked, so this is for the user to turn on.
+    public var allowsTerminals = false { didSet { if !allowsTerminals { endTerminals(because: Self.terminalsOff) } } }
     public let identity: DeviceIdentity
     public let me: PeerDescription
 
     static let codeLifetime: TimeInterval = 600
+    private static let terminalsOff = "这台电脑没有允许终端。请在电脑上打开 KadaRemote，在“本机”页里打开“允许打开终端”。"
+    private static let removed = "这台设备已被移除"
+    /// A shell nobody has come back to for this long is ended.
+    private static let terminalLifetime: TimeInterval = 24 * 3600
 
     @ObservationIgnored private var store: TrustStore
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var udp: UDPSocket?
     @ObservationIgnored private var connections: [ObjectIdentifier: HostConnection] = [:]
+    @ObservationIgnored private var shells: [String: TerminalShell] = [:]
+    /// By shell: what its viewer shows, hashed, to get back in without the password.
+    @ObservationIgnored private var passes: [String: SHA256Digest] = [:]
+    @ObservationIgnored private let gate = PasswordGate { DryRun.log == nil ? try await PasswordGate.isLoginPassword($0) : $0 == DryRun.password }
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var pairingBlockedUntil = Date.distantPast
     @ObservationIgnored private var handshaking = 0
@@ -117,6 +137,11 @@ public final class HostService {
     }
 
     public func stop() {
+        endTerminals(because: "被控端已关闭远程控制")
+        stopListening()
+    }
+
+    private func stopListening() {
         ticker?.cancel()
         listener?.cancel()
         listener = nil
@@ -127,7 +152,7 @@ public final class HostService {
     }
 
     private func restart() {
-        stop()
+        stopListening()
         // Give the kernel a moment to free the port.
         Task { try? await Task.sleep(for: .milliseconds(300)); start() }
     }
@@ -143,6 +168,7 @@ public final class HostService {
         let status = await TailscaleCLI.status()
         if status != tailscale { tailscale = status }
         if Date.now > pairingCodeExpires { rotatePairingCode() }
+        for s in shells.values where s.unattended ?? 0 > Self.terminalLifetime { s.terminate() }
     }
 
     public func rotatePairingCode() {
@@ -154,10 +180,13 @@ public final class HostService {
     public func forget(_ device: TrustedDevice) {
         store.remove(device.key)
         trusted = store.devices
-        for c in connections.values where c.link.peerKey == device.key { c.close(reason: "这台设备已被移除") }
+        for c in connections.values where c.link.peerKey == device.key { c.close(reason: Self.removed) }
+        for s in shells.values where s.owner == device.key { s.terminate(because: Self.removed) }
     }
 
     public func disconnect(_ session: ActiveSession) { connections[session.id]?.close(reason: "被控端断开了连接") }
+
+    public func end(_ terminal: ActiveTerminal) { shells[terminal.id]?.terminate(because: "电脑上结束了这个终端") }
 
     public func stats() -> [(name: String, stats: StreamStats)] {
         connections.values.compactMap { c in c.stream.map { (c.link.peer.name, $0.currentStats()) } }
@@ -173,9 +202,18 @@ public final class HostService {
         handshaking -= 1
         guard let link else { return }
         guard state == .running else { link.close(); return }
-        if link.purpose == .files {
+        switch link.purpose {
+        case .files:
             Task { await FileChannel(link: link).run() }
             return
+        case .terminal:
+            let channel = TerminalChannel(link: link) { [weak self] request in
+                guard let self else { throw CancellationError() }
+                return try await self.openTerminal(request, for: link)
+            }
+            Task { await channel.run() }
+            return
+        case .control: break
         }
         // The same device again: its old connection is dead even if TCP has not noticed.
         for old in connections.values where old.link.peerKey == link.peerKey {
@@ -190,6 +228,47 @@ public final class HostService {
         connections[id] = nil
         sessions.removeAll { $0.id == id }
     }
+
+    private func openTerminal(_ request: TerminalRequest, for link: ControlLink) async throws -> TerminalChannel.Answer {
+        try checkTerminals(for: link)
+        if let pass = request.pass, let s = shell(of: link), let known = passes[s.id], known == SHA256.hash(data: pass) { return .shell(s, pass: pass) }
+        guard let password = request.password else { return .locked(gate.blocked) }
+        if let why = try await gate.refusal(of: password) {
+            trace("\(link.peer.name) 没有打开终端：\(why)")
+            return .locked(why)
+        }
+        // Things may have changed in the meantime.
+        try checkTerminals(for: link)
+        let shell = try shell(of: link) ?? newShell(for: link, columns: request.columns, rows: request.rows)
+        let pass = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        passes[shell.id] = SHA256.hash(data: pass)
+        return .shell(shell, pass: pass)
+    }
+
+    /// A connection outlives the removal of its device, so trust is looked up each time.
+    private func checkTerminals(for link: ControlLink) throws {
+        guard allowsTerminals, state == .running else { throw HostError(Self.terminalsOff) }
+        guard store.contains(link.peerKey) else { throw HostError(Self.removed) }
+    }
+
+    private func shell(of link: ControlLink) -> TerminalShell? { shells.values.first { $0.owner == link.peerKey && !$0.isEnding } }
+
+    private func newShell(for link: ControlLink, columns: Int, rows: Int) throws -> TerminalShell {
+        let program = DryRun.skip("terminal") ? TerminalShell.Program.plain : .login
+        let shell = try TerminalShell(owner: link.peerKey, program: program, columns: columns, rows: rows) { [weak self] id in
+            Task { @MainActor in
+                self?.shells[id] = nil
+                self?.passes[id] = nil
+                self?.terminals.removeAll { $0.id == id }
+            }
+        }
+        shells[shell.id] = shell
+        terminals.append(ActiveTerminal(id: shell.id, name: link.peer.name, since: shell.since))
+        trace("\(link.peer.name) 打开终端")
+        return shell
+    }
+
+    private func endTerminals(because why: String) { for s in shells.values { s.terminate(because: why) } }
 
     func sessionStarted(_ c: HostConnection) {
         let id = ObjectIdentifier(c)
@@ -218,7 +297,8 @@ public final class HostService {
                  addresses: addresses, macs: Machine.macAddresses(), displays: DisplayController.shared.displays(),
                  canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
                  canCreateDisplay: DisplayController.shared.canCreateDisplay,
-                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true, screens: true)
+                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true, screens: true,
+                 terminal: allowsTerminals)
     }
 }
 

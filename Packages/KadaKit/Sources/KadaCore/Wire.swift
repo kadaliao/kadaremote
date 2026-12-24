@@ -66,6 +66,60 @@ public enum ControlMessage: Codable, Sendable {
     case fileEnd(id: String)
     case fileDone(id: String, path: String)
     case fileFailed(id: String, message: String)
+
+    // Terminal channel. Positions count the bytes the shell has written since it began.
+    case terminalOpen(TerminalRequest)
+    case terminalOpened(TerminalOpened)
+    /// Nothing opens before the computer's login password: ask again with one. Says what was wrong with the last.
+    case terminalLocked(String?)
+    /// The attachment is what was typed.
+    case terminalInput
+    /// The attachment is what the shell wrote.
+    case terminalOutput
+    /// Everything before this position has been shown.
+    case terminalSeen(Int)
+    case terminalResize(columns: Int, rows: Int)
+    /// Leaving without this keeps the shell running.
+    case terminalEnd
+    case terminalClosed(TerminalClosed)
+}
+
+public struct TerminalRequest: Codable, Sendable, Equatable {
+    /// The shell shown before, to go on with it.
+    public var id: String?
+    /// How far its output has been shown.
+    public var position: Int
+    public var columns: Int
+    public var rows: Int
+    /// The computer's login password, as the user typed it.
+    public var password: String?
+    /// In its place when the connection broke: what `TerminalOpened` brought for this shell.
+    public var pass: Data?
+
+    public init(id: String? = nil, position: Int = 0, columns: Int, rows: Int, password: String? = nil, pass: Data? = nil) {
+        self.id = id; self.position = position; self.columns = columns; self.rows = rows; self.password = password; self.pass = pass
+    }
+}
+
+public struct TerminalOpened: Codable, Sendable, Equatable {
+    public var id: String
+    /// Where the output that follows begins. Anywhere but at the position asked for, the
+    /// viewer starts over with an empty screen.
+    public var position: Int
+    /// Output before this is from earlier; questions in it have long been answered.
+    public var end: Int
+    /// Leads back to this shell without the password. Kept in memory only.
+    public var pass: Data
+
+    public init(id: String, position: Int, end: Int, pass: Data) { self.id = id; self.position = position; self.end = end; self.pass = pass }
+}
+
+public struct TerminalClosed: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable { case exited, refused }
+    public var kind: Kind
+    public var message: String
+
+    public init(_ kind: Kind, _ message: String) { self.kind = kind; self.message = message }
 }
 
 /// How packets travel between the two devices.
@@ -130,14 +184,17 @@ public struct HostInfo: Codable, Sendable, Equatable {
     /// Understands `DisplaySelection.virtual`, `StreamSettings.shield` and the newest
     /// system actions; missing from hosts before 0.3.
     public var screens: Bool?
+    /// Whether terminals are allowed; missing from hosts before 0.4.
+    public var terminal: Bool?
 
     public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
                 displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
-                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil) {
+                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil, terminal: Bool? = nil) {
         self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
         self.addresses = addresses; self.macs = macs; self.displays = displays
         self.canCapture = canCapture; self.canControl = canControl
         self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch; self.screens = screens
+        self.terminal = terminal
     }
 }
 

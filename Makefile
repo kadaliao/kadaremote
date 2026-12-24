@@ -1,7 +1,8 @@
 # KadaRemote 的常用命令。需要 Xcode 27 和 xcodegen（brew install xcodegen）。
 SIGN ?= Developer ID Application
 PROJECT = KadaRemote.xcodeproj
-XCB = xcodebuild -project $(PROJECT) -quiet
+# SwiftTerm 编译时用插件记下自己的版本，Xcode 会要求确认，这里跳过。
+XCB = xcodebuild -project $(PROJECT) -quiet -skipPackagePluginValidation
 
 .PHONY: gen test mac ios host ui-test release clean
 
@@ -12,7 +13,7 @@ test:           ## 核心逻辑的单元测试
 	cd Packages/KadaKit && swift test
 
 mac: gen        ## Mac App，放到 build/KadaRemote.app。没有 Developer ID 证书时加 SIGN=-
-	$(XCB) -scheme KadaRemote-Mac -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/ddm-release CODE_SIGN_IDENTITY="$(SIGN)" build
+	$(XCB) -scheme KadaRemote-Mac -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/ddm-release KADA_SIGN="$(SIGN)" build
 	rm -rf build/KadaRemote.app
 	ditto build/ddm-release/Build/Products/Release/KadaRemote.app build/KadaRemote.app
 	codesign --verify --strict --deep build/KadaRemote.app

@@ -12,7 +12,7 @@ public enum HandshakeError: Error, Equatable {
     case malformed
 }
 
-public enum LinkPurpose: String, Codable, Sendable { case control, files }
+public enum LinkPurpose: String, Codable, Sendable { case control, files, terminal }
 
 struct Hello: Codable {
     var v: Int

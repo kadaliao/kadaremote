@@ -9,9 +9,9 @@ SIM=$1 SHOTS=$2 PORT=${PORT:-47931} STATE=$(mktemp -d)
 KADACTL=Packages/KadaKit/.build-release/release/kadactl
 mkdir -p "$SHOTS"
 if [ -n "${HOST_APP:-}" ]; then
-    "$HOST_APP/Contents/MacOS/KadaRemote" -directory "$STATE" -port "$PORT" -hosting YES -dryRun YES > "$SHOTS/host.log" 2>&1 < /dev/null & HOST=$!
+    "$HOST_APP/Contents/MacOS/KadaRemote" -directory "$STATE" -port "$PORT" -hosting YES -dryRun YES -allowTerminal YES > "$SHOTS/host.log" 2>&1 < /dev/null & HOST=$!
 else
-    "$KADACTL" host --port "$PORT" --dry-run --dir "$STATE" > "$SHOTS/host.log" 2>&1 < /dev/null & HOST=$!
+    "$KADACTL" host --port "$PORT" --dry-run --terminal --dir "$STATE" > "$SHOTS/host.log" 2>&1 < /dev/null & HOST=$!
 fi
 trap 'kill $HOST 2>/dev/null; rm -rf "$STATE" "$HOME/Downloads/kada-ui-test.bin"' EXIT
 for _ in $(seq 100); do grep -q 配对码 "$SHOTS/host.log" && break; sleep 0.1; done
@@ -25,5 +25,5 @@ xcrun simctl spawn "$SIM" defaults write com.apple.keyboard.preferences DidShowC
 SAMPLE=~/Downloads/kada-ui-test.bin
 head -c 30000000 /dev/urandom > "$SAMPLE"
 ONLY=(); [ -n "${3:-}" ] && ONLY=(-only-testing:"KadaRemote-iOSUITests/DesktopTests/$3")
-xcodebuild test-without-building -project KadaRemote.xcodeproj -scheme KadaRemote-iOS -destination "id=$SIM" -derivedDataPath build/dd ${ONLY[@]+"${ONLY[@]}"} 2>&1 |
+xcodebuild test-without-building -skipPackagePluginValidation -project KadaRemote.xcodeproj -scheme KadaRemote-iOS -destination "id=$SIM" -derivedDataPath build/dd ${ONLY[@]+"${ONLY[@]}"} 2>&1 |
     grep -E "error:|Test Case.*(passed|failed|skipped)|\*\* TEST" || true

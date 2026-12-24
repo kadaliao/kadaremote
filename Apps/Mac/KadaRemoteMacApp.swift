@@ -62,10 +62,16 @@ struct KadaRemoteMacApp: App {
         .defaultSize(width: 1280, height: 800)
         .restorationBehavior(.disabled)
 
+        WindowGroup("远程终端", id: "terminal", for: UUID.self) { $id in
+            if case .success(let m) = state, let id { TerminalWindow(id: id).environment(m.app).frame(minWidth: 360, minHeight: 200) }
+        }
+        .defaultSize(width: 860, height: 540)
+        .restorationBehavior(.disabled)
+
         MenuBarExtra {
             if case .success(let m) = state { MenuBarContent().environment(m.host) }
         } label: {
-            let watched = (try? state.get())?.host.service.sessions.isEmpty == false
+            let watched = (try? state.get()).map { !$0.host.service.sessions.isEmpty || !$0.host.service.terminals.isEmpty } ?? false
             Image(systemName: watched ? "inset.filled.rectangle.and.cursorarrow" : "rectangle.and.cursorarrow")
                 .accessibilityLabel(watched ? "KadaRemote，正在被控制" : "KadaRemote")
         }
@@ -104,13 +110,14 @@ private struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if host.service.sessions.isEmpty {
-            Text(host.statusText)
-        } else {
-            ForEach(host.service.sessions) { s in
-                Text("\(s.name) 正在控制这台 Mac")
-                Button("断开 \(s.name)") { host.service.disconnect(s) }
-            }
+        if host.service.sessions.isEmpty, host.service.terminals.isEmpty { Text(host.statusText) }
+        ForEach(host.service.sessions) { s in
+            Text("\(s.name) 正在控制这台 Mac")
+            Button("断开 \(s.name)") { host.service.disconnect(s) }
+        }
+        ForEach(host.service.terminals) { t in
+            Text("\(t.name) 打开了终端")
+            Button("结束 \(t.name) 的终端") { host.service.end(t) }
         }
         if host.enabled { Text("配对码 \(PairingCode.display(host.service.pairingCode))") }
         Divider()

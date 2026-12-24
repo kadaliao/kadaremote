@@ -169,6 +169,7 @@ struct DevicePage: View {
                     if files == nil { files = FileTransfers(session: session, store: app.store, identity: app.identity, me: app.me, destination: .downloadsDirectory) }
                     showsFiles = true
                 }
+                if session.info?.terminal != nil { tile("终端", "terminal") { openWindow(id: "terminal", value: id) } }
                 tile("观看模式", "play.rectangle") { enter(viewOnly: true) }
                 tile("跟随窗口大小", "arrow.up.left.and.arrow.down.right.rectangle", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }
             }

@@ -36,7 +36,7 @@ mkdir -p "$STAGE"
 echo "▸ KadaRemote $VERSION"
 if [ -z "${APP:-}" ]; then
     xcodegen generate --quiet
-    xcodebuild -project KadaRemote.xcodeproj -scheme KadaRemote-Mac -configuration Release \
+    xcodebuild -project KadaRemote.xcodeproj -scheme KadaRemote-Mac -configuration Release -skipPackagePluginValidation \
         -destination 'generic/platform=macOS' -derivedDataPath build/ddm-release CODE_SIGNING_ALLOWED=NO build -quiet
     APP=build/ddm-release/Build/Products/Release/KadaRemote.app
 fi

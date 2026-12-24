@@ -4,8 +4,8 @@ import KadaCore
 import KadaHostKit
 
 let usage = """
-kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--dry-run] [--dir PATH]
-    在前台运行被控端，打印配对码。
+kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--terminal] [--dry-run] [--dir PATH]
+    在前台运行被控端，打印配对码。--terminal 允许打开终端。
 kadactl probe ADDRESS [--port N] [--code CODE] [--seconds N] [--loss PERCENT] [--quality saver|standard|high|original]
               [--fit WxH] [--virtual WxH[+]] [--shield] [--lock] [--then main|physical|WxH[+]] [--action NAME] [--fps N] [--shot FILE] [--wiggle] [--rotate] [--dir PATH]
     以控制端身份连接，测量帧率、延迟和丢包恢复。--loss 会随机丢弃收到的包。
@@ -35,11 +35,12 @@ kadactl status
     if let p = option("--port").flatMap(UInt16.init) { options.port = p }
     options.allowLAN = !flag("--tailnet-only")
     options.trustTailnetAccount = !flag("--no-account-trust")
-    let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? DeviceIdentity.supportDirectory
+    let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? DeviceIdentity.supportDirectory, terminals = flag("--terminal")
     if flag("--dry-run") { DryRun.log = { print("dry \(Date.now.formatted(.dateTime.minute().second().secondFraction(.fractional(3)))) \($0)") } }
     DryRun.trace = { print("host \(Date.now.formatted(.dateTime.hour().minute().second().secondFraction(.fractional(3)))) \($0)") }
     let host = try HostService(options: options, directory: directory)
     hostService = host
+    host.allowsTerminals = terminals
     host.start()
     if case .failed(let why) = host.state { print("启动失败：\(why)"); exit(1) }
     print("录屏权限 \(Permissions.screenRecording ? "有" : "没有")，辅助功能权限 \(Permissions.accessibility ? "有" : "没有")")

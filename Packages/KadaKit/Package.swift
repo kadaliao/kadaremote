@@ -13,15 +13,16 @@ let package = Package(
         // Optimised even in debug builds: per-byte loops are unusable at -O0.
         .target(name: "CKadaFEC", cSettings: [.unsafeFlags(["-O3"])]),
         .target(name: "CVirtualDisplay"),
+        .target(name: "CPty"),
         .target(name: "KadaCore", dependencies: ["CKadaFEC"]),
         .target(name: "KadaClientKit", dependencies: ["KadaCore"]),
         .target(
             name: "KadaHostKit",
-            dependencies: ["KadaCore", .target(name: "CVirtualDisplay", condition: .when(platforms: [.macOS]))]
+            dependencies: ["KadaCore", .target(name: "CVirtualDisplay", condition: .when(platforms: [.macOS])), .target(name: "CPty", condition: .when(platforms: [.macOS]))]
         ),
         .executableTarget(name: "kadactl", dependencies: ["KadaCore", "KadaClientKit", "KadaHostKit"]),
         .testTarget(name: "KadaCoreTests", dependencies: ["KadaCore"]),
         .testTarget(name: "KadaClientKitTests", dependencies: ["KadaClientKit"]),
-        .testTarget(name: "KadaHostKitTests", dependencies: ["KadaHostKit"]),
+        .testTarget(name: "KadaHostKitTests", dependencies: ["KadaHostKit", "KadaClientKit"]),
     ]
 )

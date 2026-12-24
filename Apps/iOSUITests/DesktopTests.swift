@@ -195,6 +195,115 @@ final class DesktopTests: XCTestCase {
         shot("36-back")
     }
 
+    func testTerminal() throws {
+        app.launch()
+        XCTAssert(app.buttons["add"].waitForExistence(timeout: 20))
+        app.open(URL(string: environment["KADA_LINK"]!)!)
+        let open = app.buttons["终端"]
+        XCTAssert(open.waitForExistence(timeout: 15))
+        XCTAssert(open.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        wait(1)
+        shot("40-device")
+        open.tap()
+        let control = app.buttons["ctrl"], password = app.secureTextFields.firstMatch
+        /// "dry-run" is what a dry-run host takes instead of the user's own.
+        func unlock(_ word: String = "dry-run") {
+            XCTAssert(password.waitForExistence(timeout: 10))
+            XCTAssertFalse(control.exists)
+            password.tap()
+            password.typeText(word + "\n")
+        }
+        XCTAssert(password.waitForExistence(timeout: 10))
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5), "ready for the password")
+        wait(1)
+        shot("40-locked")
+        unlock("wrong")
+        XCTAssert(app.staticTexts["密码不对"].waitForExistence(timeout: 5))
+        shot("40-wrong")
+        unlock()
+        XCTAssert(control.waitForExistence(timeout: 10), "the key bar comes with the shell")
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        wait(1)
+        shot("41-terminal")
+
+        // What the shell writes to a file here shows that it got the keys.
+        let file = URL(fileURLWithPath: environment["KADA_SHOTS"]!).appending(path: "terminal.txt")
+        func result(_ expected: String) -> Bool {
+            for _ in 0..<40 {
+                if (try? String(contentsOf: file, encoding: .utf8))?.contains(expected) == true { return true }
+                wait(0.2)
+            }
+            return false
+        }
+        try? FileManager.default.removeItem(at: file)
+        app.typeText("cd \(file.deletingLastPathComponent().path)\n")
+        app.typeText("NAME=kept; echo sum-$((40+2)) | tee terminal.txt\n")
+        XCTAssert(result("sum-42"))
+        app.typeText("ls -G /; echo 中文宽度对齐; sleep 60\n")
+        wait(1)
+        control.tap()
+        XCTAssert(control.isSelected)
+        shot("42-control")
+        app.typeText("c")
+        wait(0.3)
+        XCTAssertFalse(control.isSelected, "⌃ is for one key")
+        app.typeText("echo after-$((6*7)) >> terminal.txt\n")
+        XCTAssert(result("after-42"), "⌃C ended the sleep")
+        // The last command again, with the arrow key.
+        app.typeText("echo again-$((5*5)) >> terminal.txt; ")
+        app.buttons["Control C"].tap()
+        app.typeText("echo up-$((2*4)) >> terminal.txt\n")
+        XCTAssert(result("up-8"))
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        wait(1.5)
+        app.typeText("stty size\n")
+        wait(0.5)
+        shot("43-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        wait(1.5)
+
+        // Away long enough to be suspended, then back in the same shell.
+        XCUIDevice.shared.press(.home)
+        wait(6)
+        app.activate()
+        wait(2)
+        app.typeText("echo $NAME-$((3*3)) >> terminal.txt\n")
+        XCTAssert(result("kept-9"), "the same shell after coming back, without the password")
+        shot("44-back")
+        app.buttons["完成"].tap()
+        XCTAssert(open.waitForExistence(timeout: 5))
+
+        // Leaving kept it as well; ending it doesn't. Both ask for the password again.
+        open.tap()
+        XCTAssert(password.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        wait(1.5)
+        shot("45-locked-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        wait(1.5)
+        unlock()
+        XCTAssert(control.waitForExistence(timeout: 10))
+        wait(1)
+        shot("45-again")
+        app.typeText("echo $NAME-$((4*4)) >> terminal.txt\n")
+        XCTAssert(result("kept-16"), "the same shell after leaving")
+        app.buttons["终端选项"].tap()
+        app.buttons["结束终端"].firstMatch.tap()
+        wait(0.6)
+        shot("46-ending")
+        app.buttons["结束终端"].firstMatch.tap()
+        XCTAssert(app.buttons["再开一个"].waitForExistence(timeout: 5))
+        shot("47-ended")
+        app.buttons["再开一个"].tap()
+        unlock()
+        XCTAssert(control.waitForExistence(timeout: 10))
+        wait(0.5)
+        // It starts in a folder of its own.
+        app.typeText("echo new$NAME-$((5*4)) >> \(file.path)\n")
+        XCTAssert(result("new-20"), "a new shell")
+    }
+
     func testLinkAndFiles() throws {
         app.launch()
         XCTAssert(app.buttons["add"].waitForExistence(timeout: 20))

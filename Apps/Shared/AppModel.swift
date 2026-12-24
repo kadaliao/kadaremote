@@ -47,6 +47,8 @@ final class AppModel {
         return s
     }
 
+    func terminal(for id: UUID) -> RemoteTerminal { RemoteTerminal(deviceID: id, store: store, identity: identity, me: me) }
+
     func closeSession(_ id: UUID) { sessions.removeValue(forKey: id)?.close() }
 
     func remove(_ id: UUID) {

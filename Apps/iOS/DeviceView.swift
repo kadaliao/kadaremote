@@ -7,6 +7,7 @@ struct DeviceView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var desktop: DesktopModel?
+    @State private var terminal: RemoteTerminal?
     @State private var files: FileTransfers?
     @State private var showsFiles = false
     @State private var renaming = false
@@ -21,7 +22,7 @@ struct DeviceView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { menu(device) }
                 .onAppear { session.open(); if files == nil { files = makeFiles(session) } }
-                .onDisappear { if desktop == nil { files?.close(); files = nil; app.closeSession(id) } }
+                .onDisappear { if desktop == nil, terminal == nil { files?.close(); files = nil; app.closeSession(id) } }
                 .sheet(isPresented: codeBinding(session)) {
                     if case .needsCode(let left) = session.link {
                         PairingCodeView(name: device.title, attemptsLeft: left, submit: session.submit(code:), cancel: session.cancelCode)
@@ -33,6 +34,7 @@ struct DeviceView: View {
                 .fullScreenCover(item: $desktop) { model in
                     if let files { DesktopScreen(model: model, files: files) { desktop = nil; session.reloadApps() } }
                 }
+                .fullScreenCover(item: $terminal) { t in TerminalScreen(terminal: t, name: device.title) { terminal = nil } }
                 .sheet(isPresented: $showsFiles) { if let files { FilesView(files: files, session: session) } }
                 .sheet(isPresented: $showsInfo) { DeviceInfoView(device: device, session: session) }
                 .alert("重命名", isPresented: $renaming) {
@@ -73,6 +75,7 @@ struct DeviceView: View {
                     .buttonStyle(.plain).disabled(!ready).accessibilityIdentifier("enter").accessibilityLabel("进入桌面")
                     HStack(spacing: 0) {
                         action("文件传输", "folder") { showsFiles = true }
+                        if session.info?.terminal != nil { action("终端", "terminal") { terminal = app.terminal(for: id) } }
                         action("观看模式", "play.rectangle") { enter(session, viewOnly: true) }
                         action("虚拟屏幕", "rectangle.dashed", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }
                         if canShield(session) { action("隐私屏", shields(session) ? "eye.slash.fill" : "eye.slash", active: shields(session)) { session.change { $0.shield = $0.shield != true } } }

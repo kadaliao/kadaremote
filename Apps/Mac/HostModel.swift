@@ -36,6 +36,7 @@ final class HostModel {
         options.trustTailnetAccount = d.bool(forKey: "trustTailnet")
         if let port = UInt16(exactly: d.integer(forKey: "port")), port > 1023 { options.port = port }
         service = try HostService(options: options, directory: directory)
+        service.allowsTerminals = d.bool(forKey: "allowTerminal")
         enabled = d.bool(forKey: "hosting")
         staysAwake = d.bool(forKey: "staysAwake")
         if enabled { service.start() }
@@ -50,6 +51,11 @@ final class HostModel {
     var allowLAN: Bool {
         get { service.options.allowLAN }
         set { UserDefaults.standard.set(newValue, forKey: "allowLAN"); service.options.allowLAN = newValue }
+    }
+
+    var allowsTerminals: Bool {
+        get { service.allowsTerminals }
+        set { UserDefaults.standard.set(newValue, forKey: "allowTerminal"); service.allowsTerminals = newValue }
     }
 
     var trustTailnet: Bool {

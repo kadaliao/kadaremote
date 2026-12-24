@@ -28,6 +28,7 @@ struct ThisMacView: View {
             }
             if !host.canRecord || !host.canControl { permissions }
             if !service.sessions.isEmpty { active }
+            if !service.terminals.isEmpty { terminals }
             if host.enabled { pairing }
             if !service.trusted.isEmpty { trusted }
             Section("选项") {
@@ -38,6 +39,10 @@ struct ThisMacView: View {
                 Toggle(isOn: $host.allowLAN) {
                     Text("允许局域网设备连接")
                     Text("关闭后只能通过 Tailscale 连接。")
+                }
+                Toggle(isOn: $host.allowsTerminals) {
+                    Text("允许打开终端")
+                    Text("上面列出的设备不进桌面就能在这台 Mac 上运行命令，锁屏时也能用。每次打开都要输入这台 Mac 的登录密码。")
                 }
                 Toggle(isOn: $host.staysAwake) {
                     Text("接通电源时不自动睡眠")
@@ -92,6 +97,20 @@ struct ThisMacView: View {
                 }
             }
         }
+    }
+
+    private var terminals: some View {
+        Section {
+            ForEach(service.terminals) { t in
+                HStack {
+                    Image(systemName: "terminal").foregroundStyle(.green)
+                    Text(t.name)
+                    Text(t.since, style: .relative).foregroundStyle(.secondary).monospacedDigit()
+                    Spacer()
+                    Button("结束") { service.end(t) }
+                }
+            }
+        } header: { Text("在这台 Mac 上打开的终端") } footer: { Text("对方离开后，终端里的命令会继续运行。一天没有回来就自动结束。") }
     }
 
     private var pairing: some View {
