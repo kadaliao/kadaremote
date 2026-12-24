@@ -82,6 +82,9 @@ public enum TouchInspector {
 }
 
 /// Reads the elements on screen through the accessibility interface.
+///
+/// Never asks about this app's own windows: such questions are answered right on the asking
+/// thread, and SwiftUI traps when that isn't the main one.
 final class ScreenElements: @unchecked Sendable {
     private let root: AXUIElement
     private let pid: pid_t?
@@ -110,8 +113,16 @@ final class ScreenElements: @unchecked Sendable {
     }
 
     func path(at p: CGPoint, depth: Int) -> [TouchPart] {
+        var asked = root
+        if pid == nil {
+            switch Self.owner(at: p) {
+            case .app(let pid): asked = AXUIElementCreateApplication(pid)
+            case .own(let frame): return [TouchPart(role: "AXWindow", frame: frame)]
+            case .none: return []
+            }
+        }
         var found: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(root, Float(p.x), Float(p.y), &found) == .success, var element = found else { return [] }
+        guard AXUIElementCopyElementAtPosition(asked, Float(p.x), Float(p.y), &found) == .success, var element = found else { return [] }
         var path: [TouchPart] = []
         while path.count < depth, let (part, parent) = read(element) {
             path.append(part)
@@ -120,6 +131,54 @@ final class ScreenElements: @unchecked Sendable {
         }
         return path
     }
+
+    private enum Owner: Sendable { case app(pid_t), own(CGRect), none }
+
+    /// Who gets a click at `p`. Windows that let clicks through, like the privacy covers, don't count.
+    private static func owner(at p: CGPoint) -> Owner {
+        onMain {
+            let height = CGDisplayBounds(CGMainDisplayID()).height
+            let number = NSWindow.windowNumber(at: NSPoint(x: p.x, y: height - p.y), belowWindowWithWindowNumber: 0)
+            if let own = NSApp?.window(withWindowNumber: number) {
+                return .own(CGRect(x: own.frame.minX, y: height - own.frame.maxY, width: own.frame.width, height: own.frame.height))
+            }
+            var id = UnsafeRawPointer(bitPattern: number)
+            guard id != nil, let list = CFArrayCreate(nil, &id, 1, nil),
+                  let window = (CGWindowListCreateDescriptionFromArray(list) as? [[String: Any]])?.first,
+                  var pid = window[kCGWindowOwnerPID as String] as? pid_t else { return .none }
+            // The menu bar belongs to the window server, what is in it to the app in front.
+            if NSRunningApplication(processIdentifier: pid) == nil {
+                guard let front = NSWorkspace.shared.frontmostApplication else { return .none }
+                pid = front.processIdentifier
+            }
+            return pid == getpid() ? .none : .app(pid)
+        } ?? .none
+    }
+
+    /// Whether a text field of this app has the caret and lies under `p`.
+    private static func ownFocus(at p: CGPoint) -> Bool {
+        onMain {
+            guard let window = NSApp?.keyWindow, let text = window.firstResponder as? NSTextView, text.isEditable else { return false }
+            let height = CGDisplayBounds(CGMainDisplayID()).height
+            // The caret of a text field sits in an editor slightly smaller than the field.
+            return window.convertToScreen(text.convert(text.visibleRect, to: nil)).insetBy(dx: -12, dy: -12).contains(CGPoint(x: p.x, y: height - p.y))
+        } ?? false
+    }
+
+    /// Runs `body` on the main thread. Gives up when that is busy: it must not hold up the
+    /// finger, and it may itself be waiting for the queue this is called from.
+    private static func onMain<T: Sendable>(_ body: @escaping @MainActor @Sendable () -> T) -> T? {
+        if Thread.isMainThread { return MainActor.assumeIsolated(body) }
+        let answer = Answer<T>(), done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            answer.value = MainActor.assumeIsolated(body)
+            done.signal()
+        }
+        return done.wait(timeout: .now() + .milliseconds(40)) == .success ? answer.value : nil
+    }
+
+    /// Written before the semaphore is signalled, read after.
+    private final class Answer<T>: @unchecked Sendable { var value: T? }
 
     private func read(_ element: AXUIElement) -> (TouchPart, AXUIElement?)? {
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXParentAttribute] as CFArray
@@ -136,6 +195,7 @@ final class ScreenElements: @unchecked Sendable {
     /// Whether the tap at `p` put the caret into something one can type in.
     func tookFocus(at p: CGPoint) -> Bool {
         let app = pid.map { NSRunningApplication(processIdentifier: $0) } ?? NSWorkspace.shared.frontmostApplication
+        if pid == nil, app?.processIdentifier == getpid() { return Self.ownFocus(at: p) }
         if let id = app?.bundleIdentifier, Self.terminals.contains(id) {
             let path = path(at: p, depth: 12)
             return path.contains { $0.role == "AXTextArea" } || (path.last?.role == "AXWindow" && !path.contains { $0.role == "AXButton" } && !grabs(at: p))

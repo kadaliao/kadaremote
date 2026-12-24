@@ -1,5 +1,5 @@
 #if os(macOS)
-import CoreGraphics
+import AppKit
 import Testing
 @testable import KadaHostKit
 
@@ -36,6 +36,34 @@ private struct Scene {
         s.add("AXCheckBox", 440, 500, 16, 16, in: group)
         s.add("AXButton", 480, 498, 60, 20, in: group)
         return s
+    }
+}
+
+/// Asking about this app's own windows away from the main thread used to crash it.
+@Suite struct OwnWindows {
+    @Test(.enabled(if: CGMainDisplayID() != 0)) @MainActor func ownWindowIsNotAskedForElements() async {
+        _ = NSApplication.shared
+        let height = CGDisplayBounds(CGMainDisplayID()).height
+        func window(_ size: Double, ignoresClicks: Bool) -> NSWindow {
+            let w = NSWindow(contentRect: NSRect(x: 200, y: height - 200 - size, width: size, height: size), styleMask: .borderless, backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
+            w.ignoresMouseEvents = ignoresClicks
+            w.orderFrontRegardless()
+            return w
+        }
+        let own = window(60, ignoresClicks: false), cover = window(80, ignoresClicks: true)
+        defer { own.close(); cover.close() }
+        try? await Task.sleep(for: .milliseconds(300))
+        let path = await Task.detached { ScreenElements().path(at: CGPoint(x: 230, y: 230), depth: 12) }.value
+        #expect(path == [TouchPart(role: "AXWindow", frame: CGRect(x: 200, y: 200, width: 60, height: 60))])
+    }
+
+    @Test func ownWindowMovesByItsTitleAndScrollsElsewhere() {
+        let probe: TouchTargets.Probe = { _, _ in [TouchPart(role: "AXWindow", frame: CGRect(x: 100, y: 100, width: 600, height: 500))] }
+        #expect(TouchTargets.grabs(at: CGPoint(x: 300, y: 110), probe: probe))
+        #expect(!TouchTargets.grabs(at: CGPoint(x: 300, y: 300), probe: probe))
+        #expect(TouchTargets.tap(at: CGPoint(x: 300, y: 300), reach: 20, probe: probe) == CGPoint(x: 300, y: 300))
     }
 }
 
