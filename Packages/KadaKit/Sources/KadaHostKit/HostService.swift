@@ -1,0 +1,431 @@
+#if os(macOS)
+import AppKit
+import KadaCore
+import Network
+import Observation
+
+/// The host: listens, decides who may connect, and runs their sessions.
+@MainActor
+@Observable
+public final class HostService {
+    public enum State: Equatable, Sendable { case stopped, running, failed(String) }
+
+    public struct Options: Equatable, Sendable {
+        public var port = Wire.defaultPort
+        /// Off: only the tailnet (and this Mac) can connect.
+        public var allowLAN = true
+        /// Devices signed in to the same Tailscale account need no code.
+        public var trustTailnetAccount = true
+        public init() {}
+    }
+
+    public struct ActiveSession: Identifiable, Sendable, Equatable {
+        public let id: ObjectIdentifier
+        public var name: String
+        public var model: String
+        public var since: Date
+    }
+
+    public private(set) var state = State.stopped
+    public private(set) var sessions: [ActiveSession] = []
+    public private(set) var trusted: [TrustedDevice]
+    public private(set) var pairingCode = PairingCode.random()
+    public private(set) var pairingCodeExpires = Date.now + codeLifetime
+    public private(set) var tailscale: TailscaleStatus?
+    public var options: Options { didSet { if options != oldValue, state == .running { restart() } } }
+    public let identity: DeviceIdentity
+    public let me: PeerDescription
+
+    static let codeLifetime: TimeInterval = 600
+
+    @ObservationIgnored private var store: TrustStore
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var udp: UDPSocket?
+    @ObservationIgnored private var connections: [ObjectIdentifier: HostConnection] = [:]
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var pairingBlockedUntil = Date.distantPast
+    @ObservationIgnored private var handshaking = 0
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private let routes = Routes()
+    @ObservationIgnored let stage = Stage()
+
+    public init(options: Options = Options(), directory: URL = DeviceIdentity.supportDirectory) throws {
+        self.options = options
+        identity = try DeviceIdentity.loadOrCreate(in: directory)
+        store = TrustStore(directory: directory)
+        trusted = store.devices
+        me = PeerDescription(name: Host.current().localizedName ?? "Mac", model: Machine.model)
+    }
+
+    public var fingerprint: String { DeviceIdentity.fingerprint(identity.publicKey) }
+
+    /// Addresses a viewer can try, tailnet first.
+    public var addresses: [String] {
+        var out = tailscale?.running == true ? tailscale!.selfAddresses.filter { !$0.contains(":") } : []
+        if tailscale?.running == true, let dns = tailscale?.selfDNSName, !dns.isEmpty { out.append(dns) }
+        if options.allowLAN { out += Machine.lanAddresses() }
+        return out
+    }
+
+    public var pairingLink: PairingLink {
+        PairingLink(name: me.name, addresses: addresses, port: options.port, fingerprint: fingerprint, code: pairingCode)
+    }
+
+    // MARK: Lifecycle
+
+    public func start() {
+        guard state != .running else { return }
+        do {
+            guard let port = NWEndpoint.Port(rawValue: options.port) else { throw HostError("端口不合法") }
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            tcp.enableKeepalive = true
+            tcp.keepaliveIdle = 5
+            tcp.keepaliveInterval = 3
+            tcp.keepaliveCount = 3
+            let parameters = NWParameters(tls: nil, tcp: tcp)
+            parameters.allowLocalEndpointReuse = true
+            let listener = try NWListener(using: parameters, on: port)
+            if options.allowLAN {
+                listener.service = NWListener.Service(name: me.name, type: Wire.bonjourType, txtRecord: NWTXTRecord(["f": fingerprint, "m": me.model]))
+            }
+            listener.stateUpdateHandler = { [weak self] new in
+                Task { @MainActor in self?.listenerChanged(new) }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                Task { @MainActor in await self?.accept(connection) }
+            }
+            let udp = try UDPSocket(port: options.port)
+            udp.start { [routes] data, from in
+                guard let from, let id = DatagramCipher.connectionID(of: data), let session = routes[id] else { return }
+                session.receive(data, from: from)
+            }
+            listener.start(queue: .main)
+            self.udp = udp
+            self.listener = listener
+            state = .running
+            ticker = Task { [weak self] in
+                while !Task.isCancelled {
+                    await self?.refresh()
+                    try? await Task.sleep(for: .seconds(15))
+                }
+            }
+        } catch {
+            stop()
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    public func stop() {
+        ticker?.cancel()
+        listener?.cancel()
+        listener = nil
+        for c in connections.values { c.close(reason: "被控端已关闭远程控制") }
+        udp?.close()
+        udp = nil
+        state = .stopped
+    }
+
+    private func restart() {
+        stop()
+        // Give the kernel a moment to free the port.
+        Task { try? await Task.sleep(for: .milliseconds(300)); start() }
+    }
+
+    private func listenerChanged(_ new: NWListener.State) {
+        if case .failed(let error) = new {
+            stop()
+            state = .failed(error == .posix(.EADDRINUSE) ? "端口 \(options.port) 被占用，可能已经有一个 KadaRemote 在运行" : error.localizedDescription)
+        }
+    }
+
+    private func refresh() async {
+        let status = await TailscaleCLI.status()
+        if status != tailscale { tailscale = status }
+        if Date.now > pairingCodeExpires { rotatePairingCode() }
+    }
+
+    public func rotatePairingCode() {
+        pairingCode = PairingCode.random()
+        pairingCodeExpires = .now + Self.codeLifetime
+        failures = 0
+    }
+
+    public func forget(_ device: TrustedDevice) {
+        store.remove(device.key)
+        trusted = store.devices
+        for c in connections.values where c.link.peerKey == device.key { c.close(reason: "这台设备已被移除") }
+    }
+
+    public func disconnect(_ session: ActiveSession) { connections[session.id]?.close(reason: "被控端断开了连接") }
+
+    public func stats() -> [(name: String, stats: StreamStats)] {
+        connections.values.compactMap { c in c.stream.map { (c.link.peer.name, $0.currentStats()) } }
+    }
+
+    // MARK: Connections
+
+    private func accept(_ connection: NWConnection) async {
+        // Strangers only ever hold a few slots.
+        guard handshaking < 16, state == .running else { connection.cancel(); return }
+        handshaking += 1
+        let link = try? await ControlLink.accept(connection, identity: identity, me: me, authority: self)
+        handshaking -= 1
+        guard let link else { return }
+        guard state == .running else { link.close(); return }
+        if link.purpose == .files {
+            Task { await FileChannel(link: link).run() }
+            return
+        }
+        // The same device again: its old connection is dead even if TCP has not noticed.
+        for old in connections.values where old.link.peerKey == link.peerKey {
+            trace("\(link.peer.name) 重新连接，结束旧会话")
+            old.retire()
+            old.close(reason: "这台设备重新连接了")
+        }
+        let c = HostConnection(link: link, host: self)
+        let id = ObjectIdentifier(c)
+        connections[id] = c
+        await c.run()
+        connections[id] = nil
+        sessions.removeAll { $0.id == id }
+    }
+
+    func sessionStarted(_ c: HostConnection) {
+        let id = ObjectIdentifier(c)
+        guard !sessions.contains(where: { $0.id == id }) else { return }
+        sessions.append(ActiveSession(id: id, name: c.link.peer.name, model: c.link.peer.model, since: .now))
+    }
+
+    func sessionStopped(_ c: HostConnection) { sessions.removeAll { $0.id == ObjectIdentifier(c) } }
+
+    func makeStream(keys: SessionKeys, display: CGDirectDisplayID, settings: StreamSettings) throws -> StreamSession {
+        guard let udp else { throw HostError("被控端没有在运行") }
+        let id = UInt32.random(in: 1...UInt32.max)
+        let session = StreamSession(id: id, keys: keys, socket: udp, display: display, settings: settings)
+        routes[id] = session
+        return session
+    }
+
+    func removeStream(_ id: UInt32) { routes[id] = nil }
+
+    func info() -> HostInfo {
+        HostInfo(name: me.name, model: me.model, os: "macOS " + Machine.osVersion,
+                 appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
+                 addresses: addresses, macs: Machine.macAddresses(), displays: DisplayController.shared.displays(),
+                 canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
+                 canCreateDisplay: DisplayController.shared.canCreateDisplay,
+                 peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory())
+    }
+}
+
+extension HostService: LinkAuthority {
+    public func decide(key: Data, peer: PeerDescription, from endpoint: NWEndpoint?) async -> TrustDecision {
+        let address = endpoint.flatMap(SocketAddress.init(endpoint:))
+        let tailnet = address?.isTailnet == true
+        if !options.allowLAN, !tailnet, address?.isLoopback != true { return .denied("这台电脑只接受 Tailscale 连接") }
+        if store.contains(key) {
+            store.remember(key: key, name: peer.name, model: peer.model, origin: .code)
+            trusted = store.devices
+            return .trusted
+        }
+        if tailnet, options.trustTailnetAccount, let address,
+           let who = await TailscaleCLI.whois(address.ip), !who.tagged,
+           let mine = await TailscaleCLI.status()?.selfUserID, who.userID == mine {
+            store.remember(key: key, name: peer.name, model: peer.model, origin: .tailnet)
+            trusted = store.devices
+            return .trusted
+        }
+        return .needsCode
+    }
+
+    public func pairingCode() async -> String? {
+        if Date.now > pairingCodeExpires { rotatePairingCode() }
+        return Date.now < pairingBlockedUntil ? nil : pairingCode
+    }
+
+    public func codeAccepted(key: Data, peer: PeerDescription) async {
+        store.remember(key: key, name: peer.name, model: peer.model, origin: .code)
+        trusted = store.devices
+        // Single use.
+        rotatePairingCode()
+    }
+
+    public func codeRejected() async -> Int {
+        failures += 1
+        let left = 5 - failures
+        if left <= 0 {
+            rotatePairingCode()
+            pairingBlockedUntil = .now + 60
+        }
+        return max(0, left)
+    }
+}
+
+/// Which session a datagram belongs to; read on the socket's queue.
+final class Routes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: [UInt32: StreamSession] = [:]
+    subscript(id: UInt32) -> StreamSession? {
+        get { lock.sync { sessions[id] } }
+        set { lock.sync { sessions[id] = newValue } }
+    }
+}
+
+/// Starting captures and rearranging displays take turns, across all viewers.
+@MainActor
+final class Stage {
+    private var last: Task<Void, Never>?
+
+    @discardableResult
+    func run(_ body: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let task = Task { [last] in
+            await last?.value
+            await body()
+        }
+        last = task
+        return task
+    }
+}
+
+/// One viewer's control connection.
+@MainActor
+final class HostConnection {
+    /// Goes up with every display request; a waiting older one is then skipped.
+    private var selections = 0
+    private var retired = false
+    let link: ControlLink
+    private unowned let host: HostService
+    private(set) var stream: StreamSession?
+    private let cursor = CursorMonitor()
+    private let clipboard = ClipboardMonitor()
+    private let inputSource = InputSourceGuard()
+    private var lockWatch: Task<Void, Never>?
+
+    init(link: ControlLink, host: HostService) {
+        self.link = link
+        self.host = host
+    }
+
+    func close(reason: String) {
+        link.send(.sessionEnded(reason: reason))
+        // Let the message out before the socket goes.
+        Task { [link] in try? await Task.sleep(for: .milliseconds(200)); link.close() }
+    }
+
+    func run() async {
+        do {
+            for try await (message, attachment) in link.messages { handle(message, attachment) }
+        } catch {}
+        await retire().value
+    }
+
+    /// Ends the picture for good, whatever is still waiting its turn.
+    @discardableResult
+    func retire() -> Task<Void, Never> {
+        retired = true
+        selections += 1
+        return host.stage.run { await self.stopStream() }
+    }
+
+    /// Never waits, so pings are answered even while a display is changing.
+    private func handle(_ message: ControlMessage, _ attachment: Data) {
+        switch message {
+        case .requestHostInfo: link.send(.hostInfo(host.info()))
+        case .requestThumbnail(let width):
+            Task { [link] in
+                if let jpeg = try? await ScreenCapture.screenshot(maxWidth: min(max(width, 200), 1600)) { link.send(.thumbnail, attachment: jpeg) }
+            }
+        case .requestApps: link.send(.apps(Desktop.apps()))
+        case .launchApp(let id): if !DryRun.skip("launch \(id)") { Desktop.launch(id) }
+        case .startSession(let request): host.stage.run { if !self.retired { await self.start(request) } }
+        case .updateSettings(let settings): host.stage.run { await self.attempt { try await $0.update(settings: settings) } }
+        case .selectDisplay(let selection):
+            selections += 1
+            let mine = selections
+            host.stage.run { if mine == self.selections { await self.select(selection) } }
+        case .stopSession:
+            selections += 1
+            host.stage.run { await self.stopStream() }
+        case .systemAction(let action):
+            Desktop.perform(action) { [stream] event in stream?.inject(event) }
+        case .softKeyboard(let active):
+            if DryRun.skip("softKeyboard \(active)") { return }
+            if active { inputSource.activate() } else { inputSource.restore() }
+        case .clipboard(let kind): if !DryRun.skip("clipboard \(kind) \(attachment.count)") { clipboard.set(kind, attachment) }
+        case .wake(let macs): WakeOnLAN.send(macs)
+        case .ping(let n): link.send(.pong(n))
+        default: break
+        }
+    }
+
+    private func start(_ request: SessionRequest) async {
+        await stopStream(keepDisplay: true)
+        guard Permissions.screenRecording else {
+            link.send(.failed("电脑上的 KadaRemote 没有屏幕录制权限。请在 系统设置 › 隐私与安全性 › 录屏与系统录音 里打开。"))
+            return
+        }
+        Power.wakeDisplay()
+        do {
+            let display = try await DisplayController.shared.resolve(request.display, for: self)
+            let stream = try host.makeStream(keys: link.keys, display: display, settings: request.settings)
+            stream.onFailure = { [link] why in link.send(.failed(why)) }
+            self.stream = stream
+            try await stream.start()
+            link.send(.sessionStarted(SessionStarted(connectionID: stream.id, displays: DisplayController.shared.displays(),
+                                                     current: display, locked: Desktop.isLocked)))
+            cursor.onPosition = { [weak stream] p in stream?.cursorMoved(to: p) }
+            cursor.onShape = { [link] shape, png in link.send(.cursorShape(shape), attachment: png) }
+            cursor.start()
+            clipboard.onChange = { [link] kind, data in link.send(.clipboard(kind), attachment: data) }
+            clipboard.start()
+            watchLock()
+            host.sessionStarted(self)
+        } catch {
+            await stopStream()
+            link.send(.failed(error.localizedDescription))
+        }
+    }
+
+    private func select(_ selection: DisplaySelection) async {
+        await attempt { [self] stream in
+            let began = MonoClock.micros()
+            let display = try await DisplayController.shared.resolve(selection, for: self)
+            let ready = MonoClock.micros()
+            try await stream.show(display: display)
+            trace("切换到 \(selection)，显示器 \((ready - began) / 1000)ms，采集 \((MonoClock.micros() - ready) / 1000)ms")
+            link.send(.displays(DisplayController.shared.displays(), current: display))
+        }
+    }
+
+    private func attempt(_ body: (StreamSession) async throws -> Void) async {
+        guard let stream else { return }
+        do { try await body(stream) } catch { link.send(.failed(error.localizedDescription)) }
+    }
+
+    private func watchLock() {
+        lockWatch = Task { [link] in
+            var locked = Desktop.isLocked
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                let now = Desktop.isLocked
+                if now != locked { locked = now; link.send(.screenLocked(now)) }
+            }
+        }
+    }
+
+    private func stopStream(keepDisplay: Bool = false) async {
+        lockWatch?.cancel()
+        cursor.stop()
+        clipboard.stop()
+        inputSource.restore()
+        if let stream {
+            self.stream = nil
+            host.removeStream(stream.id)
+            await stream.stop()
+            host.sessionStopped(self)
+        }
+        if !keepDisplay { await DisplayController.shared.release(for: self) }
+    }
+}
+#endif

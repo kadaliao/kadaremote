@@ -1,0 +1,246 @@
+import Foundation
+
+public enum Wire {
+    public static let version = 1
+    public static let defaultPort: UInt16 = 47820
+    public static let bonjourType = "_kadaremote._tcp"
+    /// Tailscale's MTU is 1280; minus IPv6 and UDP headers that leaves 1232.
+    public static let maxDatagram = 1200
+}
+
+public enum DatagramType: UInt8, Sendable {
+    // Viewer to host.
+    case hello = 0x01, input = 0x02, feedback = 0x03, ping = 0x04, nack = 0x05
+    // Host to viewer.
+    case video = 0x11, audio = 0x12, cursor = 0x13, inputAck = 0x14, pong = 0x15, videoTail = 0x16
+}
+
+// MARK: - Control messages
+
+public enum ControlMessage: Codable, Sendable {
+    // Viewer to host.
+    case requestHostInfo
+    case requestThumbnail(maxWidth: Int)
+    case requestApps
+    case launchApp(bundleID: String)
+    case startSession(SessionRequest)
+    case updateSettings(StreamSettings)
+    case selectDisplay(DisplaySelection)
+    case stopSession
+    case systemAction(SystemAction)
+    case softKeyboard(active: Bool)
+    case wake(macs: [String])
+
+    // Both directions.
+    case clipboard(ClipboardKind)
+    case ping(Int)
+    case pong(Int)
+
+    // Host to viewer.
+    case hostInfo(HostInfo)
+    case thumbnail
+    case apps([AppInfo])
+    case sessionStarted(SessionStarted)
+    case displays([DisplayInfo], current: UInt32)
+    case cursorShape(CursorShape)
+    case screenLocked(Bool)
+    case sessionEnded(reason: String)
+    case failed(String)
+
+    // File channel.
+    case listDirectory(path: String)
+    case directory(DirectoryListing)
+    case uploadBegin(FileOffer)
+    case uploadReady(id: String, offset: Int64)
+    case downloadBegin(id: String, path: String, offset: Int64)
+    case downloadInfo(FileOffer)
+    case fileChunk(id: String)
+    case fileEnd(id: String)
+    case fileDone(id: String, path: String)
+    case fileFailed(id: String, message: String)
+}
+
+public enum ClipboardKind: String, Codable, Sendable { case text, png }
+
+public enum SystemAction: String, Codable, Sendable, CaseIterable {
+    case missionControl, showDesktop, appWindows, launchpad, spotlight, lockScreen, spaceLeft, spaceRight
+    case volumeUp, volumeDown, mute, playPause, wakeDisplay
+}
+
+public struct HostInfo: Codable, Sendable, Equatable {
+    public var name: String
+    public var model: String
+    public var os: String
+    public var appVersion: String
+    public var addresses: [String]
+    public var macs: [String]
+    public var displays: [DisplayInfo]
+    public var canCapture: Bool
+    public var canControl: Bool
+    public var canCreateDisplay: Bool
+    public var peers: [TailnetPeer]
+    public var home: String
+
+    public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
+                displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
+                peers: [TailnetPeer], home: String) {
+        self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
+        self.addresses = addresses; self.macs = macs; self.displays = displays
+        self.canCapture = canCapture; self.canControl = canControl
+        self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home
+    }
+}
+
+public struct TailnetPeer: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var dnsName: String
+    public var address: String
+    public var os: String
+    public var online: Bool
+
+    public init(id: String, name: String, dnsName: String, address: String, os: String, online: Bool) {
+        self.id = id; self.name = name; self.dnsName = dnsName
+        self.address = address; self.os = os; self.online = online
+    }
+}
+
+public enum FittedLimits {
+    /// Smallest side of a fitted display, in points, that macOS still draws sharply.
+    public static let shortSide = 540.0
+}
+
+public struct DisplayInfo: Codable, Sendable, Equatable, Identifiable {
+    public var id: UInt32
+    public var name: String
+    public var width: Int
+    public var height: Int
+    public var pixelWidth: Int
+    public var pixelHeight: Int
+    public var isMain: Bool
+    public var isVirtual: Bool
+
+    public init(id: UInt32, name: String, width: Int, height: Int, pixelWidth: Int, pixelHeight: Int,
+                isMain: Bool, isVirtual: Bool) {
+        self.id = id; self.name = name; self.width = width; self.height = height
+        self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight
+        self.isMain = isMain; self.isVirtual = isVirtual
+    }
+}
+
+/// Which screen a session shows.
+public enum DisplaySelection: Codable, Sendable, Equatable {
+    /// The host's main display.
+    case main
+    case physical(UInt32)
+    /// A virtual display of this size in points, rendered at 2x.
+    case fitted(width: Int, height: Int)
+}
+
+public struct StreamSettings: Codable, Sendable, Equatable {
+    /// Longest side of the encoded picture in pixels; 0 keeps the display's own size.
+    public var maxDimension: Int
+    public var fps: Int
+    /// Upper bound; the rate controller works below it.
+    public var maxKbps: Int
+    public var audio: Bool
+    public var viewOnly: Bool
+
+    public init(maxDimension: Int, fps: Int, maxKbps: Int, audio: Bool, viewOnly: Bool = false) {
+        self.maxDimension = maxDimension; self.fps = fps; self.maxKbps = maxKbps
+        self.audio = audio; self.viewOnly = viewOnly
+    }
+}
+
+public struct SessionRequest: Codable, Sendable {
+    public var display: DisplaySelection
+    public var settings: StreamSettings
+
+    public init(display: DisplaySelection, settings: StreamSettings) {
+        self.display = display; self.settings = settings
+    }
+}
+
+public struct SessionStarted: Codable, Sendable {
+    public var connectionID: UInt32
+    public var displays: [DisplayInfo]
+    public var current: UInt32
+    public var locked: Bool
+
+    public init(connectionID: UInt32, displays: [DisplayInfo], current: UInt32, locked: Bool) {
+        self.connectionID = connectionID; self.displays = displays; self.current = current; self.locked = locked
+    }
+}
+
+/// The attachment is a PNG at 2x.
+public struct CursorShape: Codable, Sendable, Equatable {
+    public var width: Double
+    public var height: Double
+    public var hotX: Double
+    public var hotY: Double
+
+    public init(width: Double, height: Double, hotX: Double, hotY: Double) {
+        self.width = width; self.height = height; self.hotX = hotX; self.hotY = hotY
+    }
+}
+
+public struct AppInfo: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var running: Bool
+    public var icon: Data
+
+    public init(id: String, name: String, running: Bool, icon: Data) {
+        self.id = id; self.name = name; self.running = running; self.icon = icon
+    }
+}
+
+public struct FileOffer: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var size: Int64
+
+    public init(id: String, name: String, size: Int64) { self.id = id; self.name = name; self.size = size }
+}
+
+public struct DirectoryListing: Codable, Sendable, Equatable {
+    public struct Entry: Codable, Sendable, Equatable, Identifiable {
+        public var name: String
+        public var isDirectory: Bool
+        public var size: Int64
+        public var modified: Date
+        public var id: String { name }
+
+        public init(name: String, isDirectory: Bool, size: Int64, modified: Date) {
+            self.name = name; self.isDirectory = isDirectory; self.size = size; self.modified = modified
+        }
+    }
+
+    public var path: String
+    public var entries: [Entry]
+    public var error: String?
+
+    public init(path: String, entries: [Entry], error: String? = nil) {
+        self.path = path; self.entries = entries; self.error = error
+    }
+}
+
+/// Plaintext of one control frame: JSON length, JSON, attachment.
+public enum ControlCodec {
+    public static func encode(_ message: ControlMessage, attachment: Data = Data()) throws -> Data {
+        let json = try JSONEncoder().encode(message)
+        var w = ByteWriter(capacity: 4 + json.count + attachment.count)
+        w.u32(UInt32(json.count))
+        w.bytes(json)
+        w.bytes(attachment)
+        return w.data
+    }
+
+    /// Returns nil for messages this version does not know, so newer peers can add some.
+    public static func decode(_ data: Data) throws -> (ControlMessage, Data)? {
+        var r = ByteReader(data)
+        let json = try r.bytes(Int(try r.u32()))
+        guard let message = try? JSONDecoder().decode(ControlMessage.self, from: json) else { return nil }
+        return (message, r.rest())
+    }
+}

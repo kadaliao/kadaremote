@@ -1,0 +1,124 @@
+name: KadaRemote
+options:
+  bundleIdPrefix: com.kadaliao
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: HMDAVG9B8J
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+packages:
+  KadaKit:
+    path: Packages/KadaKit
+targets:
+  KadaRemote-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/iOS
+      - path: Apps/Shared
+    dependencies:
+      - package: KadaKit
+        product: KadaClientKit
+      - package: KadaKit
+        product: KadaCore
+    info:
+      path: Apps/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: KadaRemote
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.kadaliao.kadaremote.pair
+            CFBundleURLSchemes: [kadaremote]
+        LSApplicationQueriesSchemes: [tailscale]
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UIBackgroundModes: [audio]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: 用来发现和连接同一网络里的电脑。
+        NSBonjourServices: [_kadaremote._tcp]
+        NSCameraUsageDescription: 扫描电脑上的配对二维码。
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: KadaRemote
+        PRODUCT_MODULE_NAME: KadaRemote_iOS
+        PRODUCT_BUNDLE_IDENTIFIER: com.kadaliao.kadaremote
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  KadaRemote-Mac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/Mac
+      - path: Apps/Shared
+    dependencies:
+      - package: KadaKit
+        product: KadaHostKit
+      - package: KadaKit
+        product: KadaClientKit
+      - package: KadaKit
+        product: KadaCore
+    info:
+      path: Apps/Mac/Info.plist
+      properties:
+        CFBundleDisplayName: KadaRemote
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.kadaliao.kadaremote.pair
+            CFBundleURLSchemes: [kadaremote]
+        LSApplicationCategoryType: public.app-category.utilities
+        LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
+        NSLocalNetworkUsageDescription: 用来发现和连接同一网络里的电脑。
+        NSBonjourServices: [_kadaremote._tcp]
+    settings:
+      base:
+        PRODUCT_NAME: KadaRemote
+        PRODUCT_MODULE_NAME: KadaRemote_Mac
+        PRODUCT_BUNDLE_IDENTIFIER: com.kadaliao.kadaremote.mac
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # A stable signature keeps the screen and accessibility permissions across builds.
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Developer ID Application"
+  KadaRemote-iOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Apps/iOSUITests]
+    dependencies:
+      - target: KadaRemote-iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kadaliao.kadaremote.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: KadaRemote-iOS
+schemes:
+  KadaRemote-Mac:
+    build:
+      targets:
+        KadaRemote-Mac: all
+  KadaRemote-iOS:
+    build:
+      targets:
+        KadaRemote-iOS: all
+    test:
+      targets: [KadaRemote-iOSUITests]

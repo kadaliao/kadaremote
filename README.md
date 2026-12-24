@@ -1,0 +1,75 @@
+<p align="center"><img src="docs/icon.png" width="112" height="112" alt="KadaRemote 图标"></p>
+<h1 align="center">KadaRemote</h1>
+<p align="center">原生的远程桌面，走 Tailscale 或局域网，在手机上也好用。</p>
+
+Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是控制端。没有账号，没有中转服务器，画面和操作全程端到端加密。
+
+- **适配手机**：电脑换成一块和手机同比例的屏幕，字大小合适，横竖屏都铺满，断开后恢复原样。
+- **悬浮球**：直接显示延迟，点开是控制中心，键盘、调度中心、画质、文件都在里面。
+- **三种键盘**：系统输入法（支持中文组字）、快捷键、完整的电脑键盘。
+- **差网络也清楚**：丢的包先用冗余补，补不上再重传，不靠降画质硬扛。
+- 还有声音、剪贴板同步、文件传输、多显示器和自动重连。
+
+## 安装
+
+**Mac**（macOS 15 起，Apple 芯片和 Intel 都支持）：从 [Releases](https://github.com/kadaliao/kadaremote/releases/latest) 下载 dmg，把 KadaRemote 拖进“应用程序”。
+
+**iPhone / iPad**（iOS 18 起）：还没有上架，要用 Xcode 自己装，见下面的[构建](#构建)。
+
+## 用起来
+
+1. 在被控的 Mac 上打开 KadaRemote，按“本机”页的提示打开“录屏与系统录音”和“辅助功能”两个权限。
+2. 在手机上打开 KadaRemote，扫“本机”页的二维码。
+3. 点设备，再点“进入桌面”。
+
+电脑锁屏时也能连上，看到的是锁屏界面。电脑重启后要先在本机登录一次，才能再远程连上。
+
+## 谁能连上
+
+Mac App 打开后默认允许被控，这些都能在“本机”页改：
+
+- 新设备要输入 8 位配对码。配对码 10 分钟换一次，用过就作废，连错 5 次会停一分钟。
+- **登录同一个 Tailscale 账号的设备不用配对码。** 和别人共用一个账号时，请关掉这一项。
+- 局域网里的设备可以来配对。关掉后只接受 Tailscale 连接。
+
+## 目前的状态
+
+这是第一个版本。整套流程在一台 Mac 和 iPhone 模拟器之间测过，下面这些还没有充分验证：
+
+- 真 iPhone 和真实的跨网络连接
+- 从手机发送文件、小窗、远程开机
+
+遇到问题请提 [issue](https://github.com/kadaliao/kadaremote/issues)。
+
+## 构建
+
+需要 Xcode 27 和 `brew install xcodegen`。
+
+| 命令 | 作用 |
+|---|---|
+| `make ios DEVICE=<UDID>` | 装到连着的 iPhone |
+| `make mac` | Mac App，在 `build/KadaRemote.app` |
+| `make test` | 单元测试 |
+| `make ui-test SIM=<UDID>` | 在模拟器里走一遍配对、桌面、手势、键盘、旋转和文件 |
+| `make host` | 命令行工具 `kadactl` |
+| `make release` | 签名、公证、打包 |
+
+装到自己的手机前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `PRODUCT_BUNDLE_IDENTIFIER` 换成你自己的。
+
+`make mac` 默认用 Developer ID 证书签名，没有证书就用 `make mac SIGN=-`，代价是每次重新构建后要重新授予系统权限。
+通过 ssh 签名时钥匙串是锁着的，会报 `errSecInternalComponent`，请在本机终端里运行。
+
+`kadactl` 可以不开界面当被控端，也能测连接质量：
+
+```
+kadactl host                                    # 当被控端
+kadactl probe 100.64.0.2 --code K7PM2QXR        # 连过去，显示帧率、延迟、丢包
+kadactl probe 100.64.0.2 --loss 15              # 模拟 15% 丢包
+kadactl status                                  # 显示器、权限、Tailscale 状态
+```
+
+设计和取舍见 [docs/design.md](docs/design.md)。“适配手机”用到了 macOS 的私有接口 `CGVirtualDisplay`，系统更新后有可能失效。
+
+## 许可证
+
+[MIT](LICENSE)

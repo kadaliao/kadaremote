@@ -1,0 +1,89 @@
+import CoreGraphics
+import KadaCore
+
+/// Where the remote picture sits in the view: fit, zoom and pan.
+public struct Viewport: Sendable, Equatable {
+    /// Area the picture may use, in view coordinates.
+    public var area = CGRect.zero { didSet { if area != oldValue { clamp() } } }
+    /// Height at the bottom of `area` that a keyboard covers. The picture keeps
+    /// its size and can be moved up instead of shrinking.
+    public var covered: CGFloat = 0 { didSet { clamp() } }
+    /// Size of the remote display in its own points.
+    public var content = CGSize.zero { didSet { if content != oldValue { zoom = 1; offset = .zero; clamp() } } }
+    public private(set) var zoom: CGFloat = 1
+    /// Displacement of the picture's centre from the centre of `area`.
+    private var offset = CGPoint.zero
+
+    public static let maxZoom: CGFloat = 8
+
+    public init() {}
+
+    /// View points per remote point at zoom 1.
+    private var fit: CGFloat {
+        guard content.width > 0, content.height > 0, area.width > 0, area.height > 0 else { return 1 }
+        return min(area.width / content.width, area.height / content.height)
+    }
+
+    public var scale: CGFloat { fit * zoom }
+    public var isZoomed: Bool { zoom > 1.01 }
+    private var size: CGSize { CGSize(width: content.width * scale, height: content.height * scale) }
+    private var visible: CGRect { CGRect(x: area.minX, y: area.minY, width: area.width, height: max(1, area.height - covered)) }
+
+    public var frame: CGRect {
+        let s = size
+        return CGRect(x: area.midX + offset.x - s.width / 2, y: area.midY + offset.y - s.height / 2, width: s.width, height: s.height)
+    }
+
+    public func unit(at p: CGPoint) -> UnitPoint2D {
+        let f = frame
+        guard f.width > 0, f.height > 0 else { return UnitPoint2D(x: 0.5, y: 0.5) }
+        return UnitPoint2D(x: (p.x - f.minX) / f.width, y: (p.y - f.minY) / f.height)
+    }
+
+    public func point(at u: UnitPoint2D) -> CGPoint {
+        let f = frame
+        return CGPoint(x: f.minX + u.x * f.width, y: f.minY + u.y * f.height)
+    }
+
+    public mutating func pan(by d: CGPoint) {
+        offset.x += d.x
+        offset.y += d.y
+        clamp()
+    }
+
+    /// Zooms while the content under `anchor` stays put.
+    public mutating func zoom(by factor: CGFloat, at anchor: CGPoint) {
+        let before = frame, new = min(max(zoom * factor, 1), Self.maxZoom), ratio = new / zoom
+        guard ratio != 1, before.width > 0 else { return }
+        zoom = new
+        offset.x = anchor.x + (before.midX - anchor.x) * ratio - area.midX
+        offset.y = anchor.y + (before.midY - anchor.y) * ratio - area.midY
+        clamp()
+    }
+
+    public mutating func reset() {
+        zoom = 1
+        offset = .zero
+        clamp()
+    }
+
+    /// Moves just enough to bring a remote position `margin` points inside the visible part.
+    public mutating func reveal(_ u: UnitPoint2D, margin: CGFloat) {
+        let p = point(at: u), v = visible
+        let mx = min(margin, v.width / 3), my = min(margin, v.height / 3)
+        var d = CGPoint.zero
+        if p.x < v.minX + mx { d.x = v.minX + mx - p.x } else if p.x > v.maxX - mx { d.x = v.maxX - mx - p.x }
+        if p.y < v.minY + my { d.y = v.minY + my - p.y } else if p.y > v.maxY - my { d.y = v.maxY - my - p.y }
+        if d != .zero { pan(by: d) }
+    }
+
+    /// No gap at an edge while there is content beyond it; centred when it all fits.
+    private mutating func clamp() {
+        let s = size, v = visible
+        guard s.width > 0, s.height > 0 else { return }
+        var f = frame
+        f.origin.x = s.width <= v.width ? v.midX - s.width / 2 : min(max(f.origin.x, v.maxX - s.width), v.minX)
+        f.origin.y = s.height <= v.height ? v.midY - s.height / 2 : min(max(f.origin.y, v.maxY - s.height), v.minY)
+        offset = CGPoint(x: f.midX - area.midX, y: f.midY - area.midY)
+    }
+}
