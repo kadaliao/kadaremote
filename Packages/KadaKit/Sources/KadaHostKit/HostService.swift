@@ -416,6 +416,7 @@ final class HostConnection {
     private func setPrivacy(_ settings: StreamSettings) async {
         let before = privacy
         privacy = (settings.shield == true, settings.lockAfter == true)
+        if privacy.shield { PrivacyShield.shared.locksOnCrash = privacy.lock }
         if privacy.shield, !before.shield || !shielded && stream == nil {
             shielded = true
             PrivacyShield.shared.raise(for: self) { [weak self] in

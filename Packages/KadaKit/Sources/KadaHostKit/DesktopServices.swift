@@ -216,9 +216,7 @@ enum Desktop {
     /// Locks the computer and waits until it is.
     static func lock() async {
         guard !isLocked, !DryRun.skip("lock") else { return }
-        typealias Lock = @convention(c) () -> Int32
-        let login = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_NOW)
-        if let f = login.flatMap({ dlsym($0, "SACLockScreenImmediate") }) { _ = unsafeBitCast(f, to: Lock.self)() }
+        LockGuard.lockScreen()
         for _ in 0..<12 where !isLocked { try? await Task.sleep(for: .milliseconds(100)) }
         if isLocked { return }
         // The same as pressing ⌃⌘Q.
@@ -241,9 +239,7 @@ enum Desktop {
         }
     }
 
-    nonisolated static var isLocked: Bool {
-        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
-    }
+    nonisolated static var isLocked: Bool { LockGuard.isLocked }
 }
 
 /// Keeps the display on while someone is watching.

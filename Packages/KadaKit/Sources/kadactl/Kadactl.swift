@@ -194,6 +194,7 @@ func activeDisplays() -> [(id: CGDirectDisplayID, bounds: CGRect, main: Bool)] {
 @main
 struct Main {
     @MainActor static func main() {
+        LockGuard.runIfAsked()
         setvbuf(stdout, nil, _IOLBF, 0)
         let command = arguments.isEmpty ? "" : arguments.removeFirst()
         let app = NSApplication.shared

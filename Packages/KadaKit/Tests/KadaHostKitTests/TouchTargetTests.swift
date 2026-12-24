@@ -39,6 +39,15 @@ private struct Scene {
     }
 }
 
+@Suite struct CrashGuard {
+    @Test(arguments: [("L", true), ("N", false), ("LN", false), ("NL", true), ("", false)]) func locksIfThatWasTheLastWord(words: String, locks: Bool) throws {
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data(words.utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(LockGuard.waitForEnd(of: pipe.fileHandleForReading.fileDescriptor) == locks)
+    }
+}
+
 @Suite struct VirtualDisplaySizes {
     @Test @MainActor func takesTheShapeOfTheOwnDisplay() {
         #expect(DisplayController.like(CGSize(width: 1920, height: 1080)) == (1920, 1080))

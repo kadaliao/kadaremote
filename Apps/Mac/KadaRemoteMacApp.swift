@@ -5,6 +5,13 @@ import KadaHostKit
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        LockGuard.runIfAsked()
+        KadaRemoteMacApp.main()
+    }
+}
+
 struct KadaRemoteMacApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var state: Result<Models, Error> = Result { try Models() }

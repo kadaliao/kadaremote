@@ -14,6 +14,7 @@ final class PrivacyShield {
     private var ending: Task<Void, Never>?
     private var monitors: [Any] = []
     private var escapes: [TimeInterval] = []
+    private var crashGuard: LockGuard?
     /// The set of covers changed, so running captures must leave out others than before.
     var onChange: (() -> Void)?
 
@@ -28,6 +29,9 @@ final class PrivacyShield {
         }
     }
 
+    /// Whether the computer gets locked if this app dies while the covers are up.
+    var locksOnCrash = true { didSet { crashGuard?.locks = locksOnCrash } }
+
     /// `dismissed` runs when someone at the computer takes the covers away.
     func raise(for client: AnyObject, dismissed: @escaping () -> Void) {
         ending?.cancel()
@@ -35,6 +39,10 @@ final class PrivacyShield {
         holders[ObjectIdentifier(client)] = dismissed
         guard !isUp else { return }
         isUp = true
+        if DryRun.log == nil {
+            crashGuard = LockGuard(locks: locksOnCrash)
+            if crashGuard == nil { trace("没能启动崩溃后锁屏的守护进程") }
+        }
         cover()
         watchForEscape()
         trace("隐私屏打开，盖住 \(covers.count) 块显示器")
@@ -73,6 +81,8 @@ final class PrivacyShield {
         for w in covers { w.close() }
         covers = []
         publish()
+        crashGuard?.dismiss()
+        crashGuard = nil
         trace("隐私屏关闭")
     }
 
