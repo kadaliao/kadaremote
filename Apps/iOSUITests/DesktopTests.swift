@@ -99,7 +99,10 @@ final class DesktopTests: XCTestCase {
         close.tap()
         wait(0.6)
 
-        // Upright the picture is as tall as the phone and is moved sideways.
+        // Upright the picture is as tall as the phone and is moved sideways. The app turned
+        // by itself; a phone that counts as upright already would not turn back.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        wait(1)
         XCUIDevice.shared.orientation = .portrait
         wait(2.5)
         shot("10-upright")
@@ -161,8 +164,9 @@ final class DesktopTests: XCTestCase {
         wait(0.5)
         shot("30-shield-chosen")
         enter.tap()
-        XCTAssert(ball.waitForExistence(timeout: 10))
+        // First, as it is gone again after two seconds.
         XCTAssert(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '隐私屏已打开'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(ball.waitForExistence(timeout: 10))
         wait(1.5)
         shot("31-shielded")
 

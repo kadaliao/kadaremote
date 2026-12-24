@@ -71,7 +71,7 @@ final class DisplayController {
             var made: KDVirtualDisplay?
             // Refused for a moment while the system is still removing an earlier one.
             for _ in 0..<20 {
-                made = KDVirtualDisplay(name: "KadaRemote", maxWidth: Self.maxSide, maxHeight: Self.maxSide)
+                made = KDVirtualDisplay(name: "KadaRemote", width: w, height: h, maxWidth: Self.maxSide, maxHeight: Self.maxSide)
                 if made != nil { break }
                 try? await Task.sleep(for: .milliseconds(150))
             }

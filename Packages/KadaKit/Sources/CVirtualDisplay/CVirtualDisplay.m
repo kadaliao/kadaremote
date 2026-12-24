@@ -37,7 +37,7 @@
     CGVirtualDisplay *_display;
 }
 
-- (nullable instancetype)initWithName:(NSString *)name maxWidth:(uint32_t)maxWidth maxHeight:(uint32_t)maxHeight {
+- (nullable instancetype)initWithName:(NSString *)name width:(uint32_t)width height:(uint32_t)height maxWidth:(uint32_t)maxWidth maxHeight:(uint32_t)maxHeight {
     if (!(self = [super init])) return nil;
     Class descClass = NSClassFromString(@"CGVirtualDisplayDescriptor");
     Class displayClass = NSClassFromString(@"CGVirtualDisplay");
@@ -47,11 +47,13 @@
     d.name = name;
     d.maxPixelsWide = maxWidth;
     d.maxPixelsHigh = maxHeight;
-    // ~220 ppi, so macOS treats it as a Retina panel.
-    d.sizeInMillimeters = CGSizeMake(maxWidth / 220.0 * 25.4, maxHeight / 220.0 * 25.4);
+    // 220 ppi, like a Retina panel. macOS takes a large panel with the pixels of a 4K film
+    // for a television and leaves it out of the desktop.
+    d.sizeInMillimeters = CGSizeMake(width * 2 / 220.0 * 25.4, height * 2 / 220.0 * 25.4);
     d.vendorID = 0x4b44;
     d.productID = 0x5231;
-    d.serialNum = 1;
+    // Macs remember what they took a display for: number 1 is a television on some.
+    d.serialNum = 2;
     d.redPrimary = CGPointMake(0.640, 0.330);
     d.greenPrimary = CGPointMake(0.300, 0.600);
     d.bluePrimary = CGPointMake(0.150, 0.060);
