@@ -8,7 +8,7 @@ import Testing
 /// A host on this Mac and a viewer that is already paired with it.
 @MainActor
 private final class Pair {
-    let host: HostService
+    private(set) var host: HostService
     let store: DeviceStore
     let identity: DeviceIdentity
     let me = PeerDescription(name: "test", model: "test")
@@ -18,6 +18,8 @@ private final class Pair {
     init(allowed: Bool = true) async throws {
         // Dry runs use a plain shell instead of the user's own.
         DryRun.log = { _ in }
+        // Tests run inside a tool of Xcode's; kadactl, built next to them, can keep shells.
+        ShellKeeper.program = Bundle(for: Pair.self).bundleURL.deletingLastPathComponent().appending(path: "kadactl")
         var options = HostService.Options()
         options.port = UInt16.random(in: 20000...45000)
         options.allowLAN = false
@@ -44,8 +46,26 @@ private final class Pair {
 
     func terminal(as other: DeviceIdentity? = nil) -> Screen { Screen(RemoteTerminal(deviceID: device.id, store: store, identity: other ?? identity, me: me)) }
 
+    /// As if the app had gone and was started again later.
+    func restart(after pause: Duration = .milliseconds(400), _ prepare: (HostService) -> Void = { _ in }) async throws {
+        let options = host.options
+        host.leaveTerminals()
+        try await Task.sleep(for: pause)
+        host = try HostService(options: options, directory: folder.appending(path: "host"))
+        host.keepsTerminals = true
+        host.allowsTerminals = true
+        prepare(host)
+        host.start()
+        #expect(host.state == .running)
+    }
+
+    /// Files through which shells can be found again.
+    var entrances: [String] { get throws { try FileManager.default.contentsOfDirectory(atPath: shellFolder.path) } }
+    var shellFolder: URL { get throws { try KeptShell.folder(for: folder.appending(path: "host")) } }
+
     func close() {
         host.stop()
+        if let f = try? shellFolder { try? FileManager.default.removeItem(at: f) }
         try? FileManager.default.removeItem(at: folder)
     }
 }
@@ -78,6 +98,11 @@ private final class Screen {
         try await until("lock") { self.isLocked }
         terminal.unlock(password)
         try await until("open") { self.isOpen }
+    }
+
+    /// The one a shell printed, not the `$$` that was typed.
+    func number(after word: String) -> pid_t? {
+        text.components(separatedBy: word).dropFirst().lazy.compactMap { pid_t($0.prefix(while: \.isNumber)) }.first
     }
 
     func type(_ line: String) { terminal.send(Data((line + "\r").utf8)) }
@@ -205,6 +230,106 @@ private final class Screen {
         s.type("echo $X-$((9*9))")
         try await s.until("same shell") { s.text.contains("still-here-81") }
         s.terminal.close()
+    }
+
+    @Test func outlivesTheApp() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.host.keepsTerminals = true
+        let s = pair.terminal()
+        try await s.start()
+        s.type("NAME=kept; echo shell-$$-; (sleep 0.8; echo while-away-$((3*3))) &")
+        try await s.until("output") { s.text.contains(/shell-\d+-/) }
+        let before = s.shown, since = pair.host.terminals.first?.since
+        try await pair.restart(after: .milliseconds(1200))
+        #expect(pair.host.terminals.map(\.name) == ["test"] && pair.host.terminals.first?.since == since)
+
+        // The screen comes back by itself, without the password, and misses nothing.
+        try await s.until("missed output", seconds: 20) { s.isOpen && s.text.contains("while-away-9") }
+        #expect(s.resets == 0 && s.shown.starts(with: before))
+        s.type("echo $NAME-$((5+5)); echo again-$$-")
+        try await s.until("same shell") { s.text.contains("kept-10") && s.text.contains(/again-\d+-/) }
+        #expect(s.number(after: "shell-") == s.number(after: "again-"))
+        s.terminal.close()
+
+        // Any other screen still has to know the password, after a second restart as well.
+        try await pair.restart()
+        let other = pair.terminal()
+        other.terminal.start(columns: 90, rows: 30)
+        try await other.until("lock") { other.isLocked }
+        #expect(other.shown.isEmpty)
+        try await other.enter()
+        other.type("echo $NAME-$((6+6))")
+        try await other.until("same shell") { other.text.contains("kept-12") }
+        #expect(try pair.host.terminals.count == 1 && pair.entrances.count == 1)
+        other.type("exit")
+        try await other.until("end") { if case .ended = other.terminal.state { true } else { false } }
+        try await other.until("nothing left") { pair.host.terminals.isEmpty && (try? pair.entrances) == [] }
+    }
+
+    @Test func whatChangedInTheMeantimeCounts() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.host.keepsTerminals = true
+        let s = pair.terminal()
+        try await s.start()
+        s.terminal.close()
+        #expect(try pair.entrances.count == 1)
+        // No longer allowed.
+        try await pair.restart { $0.allowsTerminals = false }
+        try await s.until("end when not allowed") { pair.host.terminals.isEmpty && (try? pair.entrances) == [] }
+
+        // No longer trusted.
+        pair.host.allowsTerminals = true
+        let t = pair.terminal()
+        try await t.start()
+        t.terminal.close()
+        try await pair.restart { host in
+            // Forgotten while the shell was not known to this host.
+            host.trusted.forEach { host.forget($0) }
+        }
+        try await t.until("end when not trusted") { pair.host.terminals.isEmpty && (try? pair.entrances) == [] }
+
+        // What a crash of the computer leaves behind is cleared away.
+        let old = KeeperSocket.make(), path = try pair.shellFolder.appending(path: "LEFTOVER").path
+        #expect(KeeperSocket.withAddress(path, { bind(old, $0, $1) }) == 0)
+        Darwin.close(old)
+        #expect(try pair.entrances == ["LEFTOVER"])
+        try await pair.restart()
+        #expect(try pair.host.terminals.isEmpty && pair.entrances.isEmpty)
+    }
+
+    @Test func withoutKeepingItEndsWithTheApp() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        let s = pair.terminal()
+        try await s.start()
+        s.type("echo shell-$$-")
+        try await s.until("output") { s.text.contains(/shell-\d+-/) }
+        let shell = try #require(s.number(after: "shell-"))
+        #expect(kill(shell, 0) == 0)
+        s.terminal.close()
+        pair.host.leaveTerminals()
+        try await s.until("the shell to go") { kill(shell, 0) != 0 }
+        #expect(try pair.entrances.isEmpty)
+    }
+
+    @Test func onlyIdleShellsRunOut() async throws {
+        let pair = try await Pair()
+        defer { pair.close() }
+        pair.host.terminalLifetime = 1
+        let s = pair.terminal()
+        try await s.start()
+        // Being looked at is enough to stay.
+        try await Task.sleep(for: .milliseconds(1800))
+        #expect(pair.host.terminals.count == 1 && s.isOpen)
+        // So is a command that says nothing.
+        s.type("sleep 3; echo slept")
+        try await Task.sleep(for: .milliseconds(200))
+        s.terminal.close()
+        try await Task.sleep(for: .milliseconds(2200))
+        #expect(pair.host.terminals.count == 1)
+        try await s.until("end once idle", seconds: 8) { pair.host.terminals.isEmpty }
     }
 
     @Test func opensOnlyWithThePassword() async throws {

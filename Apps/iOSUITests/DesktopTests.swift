@@ -275,8 +275,24 @@ final class DesktopTests: XCTestCase {
         app.typeText("echo $NAME-$((3*3)) >> terminal.txt\n")
         XCTAssert(result("kept-9"), "the same shell after coming back, without the password")
         shot("44-back")
+
+        // The app on the computer crashes and is started again, see ui-test.sh. The shell doesn't notice.
+        let restart = file.deletingLastPathComponent().appending(path: "restart")
+        app.typeText("(sleep 1; echo alone-$((5*3)) >> terminal.txt) &\n")
+        FileManager.default.createFile(atPath: restart.path, contents: nil)
+        XCTAssert(result("alone-15"), "commands go on without the app")
+        for _ in 0..<60 where FileManager.default.fileExists(atPath: restart.path) { wait(0.2) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: restart.path), "the host was started again")
+        // What is typed before the connection is back goes nowhere.
+        XCTAssert((0..<5).contains { _ in
+            app.typeText("echo $NAME-$((5*5)) >> terminal.txt\n")
+            return result("kept-25")
+        }, "the same shell after a crash, without the password")
+        XCTAssertFalse(password.exists)
+        shot("44-after-crash")
         app.buttons["完成"].tap()
         XCTAssert(open.waitForExistence(timeout: 5))
+        XCTAssert(open.wait(for: \.isEnabled, toEqual: true, timeout: 20), "the page of the device is connected again as well")
 
         // Leaving kept it as well; ending it doesn't. Both ask for the password again.
         open.tap()
@@ -306,6 +322,8 @@ final class DesktopTests: XCTestCase {
         // It starts in a folder of its own.
         app.typeText("echo new$NAME-$((5*4)) >> \(file.path)\n")
         XCTAssert(result("new-20"), "a new shell")
+        app.typeText("exit\n")
+        XCTAssert(app.buttons["再开一个"].waitForExistence(timeout: 5))
     }
 
     func testLinkAndFiles() throws {

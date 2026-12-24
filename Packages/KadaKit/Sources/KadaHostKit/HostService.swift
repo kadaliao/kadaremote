@@ -51,16 +51,17 @@ public final class HostService {
     static let codeLifetime: TimeInterval = 600
     private static let terminalsOff = "这台电脑没有允许终端。请在电脑上打开 KadaRemote，在“本机”页里打开“允许打开终端”。"
     private static let removed = "这台设备已被移除"
-    /// A shell nobody has come back to for this long is ended.
-    private static let terminalLifetime: TimeInterval = 24 * 3600
+    /// An idle shell nobody has come back to for this long is ended.
+    var terminalLifetime: TimeInterval = 24 * 3600
+    /// Whether shells go on when this app quits. Unless told, all but those of dry runs do.
+    @ObservationIgnored public var keepsTerminals: Bool?
 
     @ObservationIgnored private var store: TrustStore
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var udp: UDPSocket?
     @ObservationIgnored private var connections: [ObjectIdentifier: HostConnection] = [:]
-    @ObservationIgnored private var shells: [String: TerminalShell] = [:]
-    /// By shell: what its viewer shows, hashed, to get back in without the password.
-    @ObservationIgnored private var passes: [String: SHA256Digest] = [:]
+    @ObservationIgnored private let directory: URL
+    @ObservationIgnored private var shells: [String: KeptShell] = [:]
     @ObservationIgnored private let gate = PasswordGate { DryRun.log == nil ? try await PasswordGate.isLoginPassword($0) : $0 == DryRun.password }
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var pairingBlockedUntil = Date.distantPast
@@ -71,6 +72,7 @@ public final class HostService {
 
     public init(options: Options = Options(), directory: URL = DeviceIdentity.supportDirectory) throws {
         self.options = options
+        self.directory = directory
         identity = try DeviceIdentity.loadOrCreate(in: directory)
         store = TrustStore(directory: directory)
         trusted = store.devices
@@ -120,6 +122,8 @@ public final class HostService {
                 guard let from, let id = DatagramCipher.connectionID(of: data), let session = routes[id] else { return }
                 session.receive(data, from: from)
             }
+            // Before a device asks for its own.
+            findTerminals()
             listener.start(queue: .main)
             self.udp = udp
             self.listener = listener
@@ -131,7 +135,7 @@ public final class HostService {
                 }
             }
         } catch {
-            stop()
+            stopListening()
             state = .failed(error.localizedDescription)
         }
     }
@@ -159,7 +163,7 @@ public final class HostService {
 
     private func listenerChanged(_ new: NWListener.State) {
         if case .failed(let error) = new {
-            stop()
+            stopListening()
             state = .failed(error == .posix(.EADDRINUSE) ? "端口 \(options.port) 被占用，可能已经有一个 KadaRemote 在运行" : error.localizedDescription)
         }
     }
@@ -168,7 +172,6 @@ public final class HostService {
         let status = await TailscaleCLI.status()
         if status != tailscale { tailscale = status }
         if Date.now > pairingCodeExpires { rotatePairingCode() }
-        for s in shells.values where s.unattended ?? 0 > Self.terminalLifetime { s.terminate() }
     }
 
     public func rotatePairingCode() {
@@ -181,7 +184,7 @@ public final class HostService {
         store.remove(device.key)
         trusted = store.devices
         for c in connections.values where c.link.peerKey == device.key { c.close(reason: Self.removed) }
-        for s in shells.values where s.owner == device.key { s.terminate(because: Self.removed) }
+        for s in shells.values where s.memo.owner == device.key { s.terminate(because: Self.removed) }
     }
 
     public func disconnect(_ session: ActiveSession) { connections[session.id]?.close(reason: "被控端断开了连接") }
@@ -231,7 +234,7 @@ public final class HostService {
 
     private func openTerminal(_ request: TerminalRequest, for link: ControlLink) async throws -> TerminalChannel.Answer {
         try checkTerminals(for: link)
-        if let pass = request.pass, let s = shell(of: link), let known = passes[s.id], known == SHA256.hash(data: pass) { return .shell(s, pass: pass) }
+        if let pass = request.pass, let s = shell(of: link), s.memo.pass == Data(SHA256.hash(data: pass)) { return .shell(s, pass: pass) }
         guard let password = request.password else { return .locked(gate.blocked) }
         if let why = try await gate.refusal(of: password) {
             trace("\(link.peer.name) 没有打开终端：\(why)")
@@ -241,7 +244,7 @@ public final class HostService {
         try checkTerminals(for: link)
         let shell = try shell(of: link) ?? newShell(for: link, columns: request.columns, rows: request.rows)
         let pass = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        passes[shell.id] = SHA256.hash(data: pass)
+        shell.setPass(Data(SHA256.hash(data: pass)))
         return .shell(shell, pass: pass)
     }
 
@@ -251,21 +254,49 @@ public final class HostService {
         guard store.contains(link.peerKey) else { throw HostError(Self.removed) }
     }
 
-    private func shell(of link: ControlLink) -> TerminalShell? { shells.values.first { $0.owner == link.peerKey && !$0.isEnding } }
+    private func shell(of link: ControlLink) -> KeptShell? { shells.values.first { $0.memo.owner == link.peerKey && !$0.isEnding } }
 
-    private func newShell(for link: ControlLink, columns: Int, rows: Int) throws -> TerminalShell {
-        let program = DryRun.skip("terminal") ? TerminalShell.Program.plain : .login
-        let shell = try TerminalShell(owner: link.peerKey, program: program, columns: columns, rows: rows) { [weak self] id in
+    private func newShell(for link: ControlLink, columns: Int, rows: Int) throws -> KeptShell {
+        let plain = DryRun.skip("terminal")
+        let memo = KeptShell.Memo(owner: link.peerKey, name: link.peer.name, since: .now)
+        let shell = try KeptShell.start(memo: memo, columns: columns, rows: rows, plain: plain, folder: terminalFolder,
+                                        lifetime: terminalLifetime, ended: shellEnded)
+        add(shell)
+        trace("\(link.peer.name) 打开终端")
+        return shell
+    }
+
+    private func add(_ shell: KeptShell) {
+        shells[shell.id] = shell
+        terminals.append(ActiveTerminal(id: shell.id, name: shell.memo.name, since: shell.memo.since))
+    }
+
+    private var shellEnded: @Sendable (String) -> Void {
+        { [weak self] id in
             Task { @MainActor in
                 self?.shells[id] = nil
-                self?.passes[id] = nil
                 self?.terminals.removeAll { $0.id == id }
             }
         }
-        shells[shell.id] = shell
-        terminals.append(ActiveTerminal(id: shell.id, name: link.peer.name, since: shell.since))
-        trace("\(link.peer.name) 打开终端")
-        return shell
+    }
+
+    /// Where the shells wait for the next run of this app, if they go on without it.
+    private var terminalFolder: URL? { keepsTerminals ?? (DryRun.log == nil) ? try? KeptShell.folder(for: directory) : nil }
+
+    /// Goes on with the shells an earlier run of this app has left behind.
+    private func findTerminals() {
+        guard let folder = terminalFolder else { return }
+        for shell in KeptShell.find(in: folder, except: Set(shells.keys), ended: shellEnded) {
+            add(shell)
+            if !allowsTerminals { shell.terminate(because: Self.terminalsOff) } else if !store.contains(shell.memo.owner) { shell.terminate(because: Self.removed) }
+            else { trace("接回 \(shell.memo.name) 的终端") }
+        }
+    }
+
+    /// As if this app were gone, for tests.
+    func leaveTerminals() {
+        for s in shells.values { s.leave() }
+        stopListening()
     }
 
     private func endTerminals(because why: String) { for s in shells.values { s.terminate(because: why) } }

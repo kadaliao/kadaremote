@@ -8,6 +8,7 @@ import SwiftUI
 enum Main {
     static func main() {
         LockGuard.runIfAsked()
+        ShellKeeper.runIfAsked()
         KadaRemoteMacApp.main()
     }
 }

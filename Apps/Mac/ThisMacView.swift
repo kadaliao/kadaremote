@@ -110,7 +110,7 @@ struct ThisMacView: View {
                     Button("结束") { service.end(t) }
                 }
             }
-        } header: { Text("在这台 Mac 上打开的终端") } footer: { Text("对方离开后，终端里的命令会继续运行。一天没有回来就自动结束。") }
+        } header: { Text("在这台 Mac 上打开的终端") } footer: { Text("对方离开，或者 KadaRemote 退出、更新，终端里的命令都会继续运行。空闲的终端一天没人回来才会自动结束。") }
     }
 
     private var pairing: some View {

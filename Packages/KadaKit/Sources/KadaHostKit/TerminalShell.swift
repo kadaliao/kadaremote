@@ -3,45 +3,43 @@ import CPty
 import Foundation
 import KadaCore
 
-/// A shell on a pseudo terminal, for one device.
+/// Where a shell's output goes.
+protocol ShellViewer: AnyObject, Sendable {
+    /// Output follows from `position` on; what is before `end` has been there already.
+    func opened(position: Int, end: Int)
+    func output(_ data: Data)
+}
+
+/// A shell on a pseudo terminal. Lives in a process of its own, see `ShellKeeper`.
 ///
-/// It belongs to the computer, not to the connection: a phone that is put away drops its
-/// connection, but what was started goes on, and the phone gets the missed output when it
-/// comes back.
+/// It goes on without a viewer, and one that comes back gets the output it missed.
 final class TerminalShell: @unchecked Sendable {
-    /// The connection that shows this shell now. Positions count bytes since the shell began.
+    /// Positions count bytes since the shell began.
     private struct Viewer {
-        let link: ControlLink
+        let to: any ShellViewer
         var sent: Int
         var seen: Int
     }
-
-    let id = UUID().uuidString
-    /// Key of the device it was opened from; no other gets to see it.
-    let owner: Data
-    let since = Date.now
 
     private let queue = DispatchQueue(label: "kada.terminal", qos: .userInteractive)
     private let file: Int32
     private let process: pid_t
     private let reader: any DispatchSourceRead
     private let watch: any DispatchSourceProcess
-    private let ended: @Sendable (_ id: String) -> Void
+    private let ended: @Sendable () -> Void
 
     /// The latest output, `began` being the position of its first byte.
     private var output = Data()
     private var began = 0
     private var end: Int { began + output.count }
     private var viewer: Viewer?
-    private var leftAt: Date?
+    /// Last seen with a viewer, a running command or new output.
+    private var busyAt = Date.now
     private var paused = false
     private var typed = Data()
     private var retrying = false
-    /// Told to end, and then gone.
-    private var ending = false
     private var over = false
 
-    private static let overText = "终端已经结束"
     /// How much a viewer who comes back can still read.
     static let kept = 256 << 10
     /// Sent but not shown yet. Small enough that ⌃C during a flood works at once.
@@ -51,8 +49,7 @@ final class TerminalShell: @unchecked Sendable {
     private static let ahead = 64 << 10
 
     /// `ended` runs once the shell is gone, on no particular thread.
-    init(owner: Data, program: Program = .login, columns: Int, rows: Int, ended: @escaping @Sendable (_ id: String) -> Void) throws {
-        self.owner = owner
+    init(program: Program, columns: Int, rows: Int, ended: @escaping @Sendable () -> Void) throws {
         self.ended = ended
         var file: Int32 = -1
         let (columns, rows) = Self.allowed(columns, rows)
@@ -74,15 +71,13 @@ final class TerminalShell: @unchecked Sendable {
 
     // MARK: Viewer
 
-    /// Shows the shell over `link` from now on. `position` is how far the viewer already got.
-    func attach(_ link: ControlLink, pass: Data, position: Int, columns: Int, rows: Int) {
+    /// Shows the shell to `to` from now on. `position` is how far the viewer already got.
+    func attach(_ to: any ShellViewer, position: Int, columns: Int, rows: Int) {
         queue.async { [self] in
-            guard !over else { return link.send(.terminalClosed(.init(.exited, Self.overText))) }
-            if let old = viewer, old.link !== link { old.link.close() }
+            guard !over else { return }
             let from = resume(at: position)
-            viewer = Viewer(link: link, sent: from, seen: from)
-            leftAt = nil
-            link.send(.terminalOpened(TerminalOpened(id: id, position: from, end: end, pass: pass)))
+            viewer = Viewer(to: to, sent: from, seen: from)
+            to.opened(position: from, end: end)
             // Part of the picture is lost: a change of size makes full-screen programs draw it again.
             if from > 0, from != position { setSize(columns, max(2, rows - 1)) }
             setSize(columns, rows)
@@ -96,51 +91,47 @@ final class TerminalShell: @unchecked Sendable {
         return output.prefix(4096).firstIndex(of: 0x0A).map { began + $0 + 1 } ?? began
     }
 
-    func detach(_ link: ControlLink) {
+    func detach(_ from: any ShellViewer) {
         queue.async { [self] in
-            guard viewer?.link === link else { return }
+            guard viewer?.to === from else { return }
             viewer = nil
-            leftAt = .now
+            busyAt = .now
             pump()
         }
     }
 
     /// The viewer has shown everything before `position`.
-    func seen(_ position: Int, by link: ControlLink) {
+    func seen(_ position: Int) {
         queue.async { [self] in
-            guard let v = viewer, v.link === link, position > v.seen, position <= v.sent else { return }
+            guard let v = viewer, position > v.seen, position <= v.sent else { return }
             viewer?.seen = position
             pump()
         }
     }
 
-    func type(_ data: Data, from link: ControlLink) {
+    func type(_ data: Data) {
         queue.async { [self] in
-            guard viewer?.link === link, typed.count < 16 << 20 else { return }
+            guard typed.count < 16 << 20 else { return }
             typed.append(data)
             write()
         }
     }
 
-    func resize(columns: Int, rows: Int, by link: ControlLink) {
-        queue.async { [self] in if viewer?.link === link { setSize(columns, rows) } }
+    func resize(columns: Int, rows: Int) { queue.async { [self] in setSize(columns, rows) } }
+
+    /// How long nobody has been looking and nothing has been going on. Work that takes days,
+    /// and its result afterwards, are not to be lost.
+    var idle: TimeInterval {
+        queue.sync {
+            if viewer != nil || KDHasChildren(process) != 0 { busyAt = .now }
+            return Date.now.timeIntervalSince(busyAt)
+        }
     }
 
-    var isEnding: Bool { queue.sync { ending || over } }
-
-    /// How long nobody has been looking; nil while someone is.
-    var unattended: TimeInterval? { queue.sync { leftAt.map { Date.now.timeIntervalSince($0) } } }
-
-    /// Ends the shell and what runs in it, telling the viewer `why`.
-    func terminate(because why: String? = nil) {
+    /// Ends the shell and what runs in it.
+    func terminate() {
         queue.async { [self] in
             guard !over else { return }
-            ending = true
-            if let why {
-                viewer?.link.send(.terminalClosed(.init(.refused, why)))
-                viewer = nil
-                pump()
-            }
             kill(process, SIGHUP)
             kill(process, SIGCONT)
             queue.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -161,6 +152,7 @@ final class TerminalShell: @unchecked Sendable {
             return
         }
         output.append(contentsOf: buffer[..<n])
+        busyAt = .now
         pump()
         if output.count > Self.kept * 5 / 4 {
             // Never throws away what is still to be sent; `pump` keeps that small.
@@ -173,7 +165,7 @@ final class TerminalShell: @unchecked Sendable {
     private func pump(everything: Bool = false) {
         while let v = viewer, v.sent < end, everything || v.sent - v.seen < Self.window {
             let from = v.sent - began, part = output[from..<min(from + Self.chunk, output.count)]
-            v.link.send(.terminalOutput, attachment: Data(part))
+            v.to.output(Data(part))
             viewer?.sent += part.count
         }
         if !over { pauseReading(viewer.map { end - $0.sent >= Self.ahead } ?? false) }
@@ -197,7 +189,6 @@ final class TerminalShell: @unchecked Sendable {
             output.append(contentsOf: buffer[..<n])
         }
         pump(everything: true)
-        viewer?.link.send(.terminalClosed(.init(.exited, Self.overText)))
         viewer = nil
         // A suspended source must be resumed before it can go.
         pauseReading(false)
@@ -205,7 +196,7 @@ final class TerminalShell: @unchecked Sendable {
         watch.cancel()
         // The handler holds on to `self`.
         watch.setEventHandler {}
-        ended(id)
+        ended()
     }
 
     // MARK: Input
@@ -275,48 +266,6 @@ final class TerminalShell: @unchecked Sendable {
         private static var language: String {
             let l = Locale.current, name = "\(l.language.languageCode?.identifier ?? "en")_\(l.region?.identifier ?? "US").UTF-8"
             return FileManager.default.fileExists(atPath: "/usr/share/locale/" + name) ? name : "en_US.UTF-8"
-        }
-    }
-}
-
-/// Serves one terminal connection.
-actor TerminalChannel {
-    enum Answer {
-        case shell(TerminalShell, pass: Data)
-        case locked(String?)
-    }
-
-    private let link: ControlLink
-    private let open: @Sendable (TerminalRequest) async throws -> Answer
-    private var shell: TerminalShell?
-
-    init(link: ControlLink, open: @escaping @Sendable (TerminalRequest) async throws -> Answer) {
-        self.link = link
-        self.open = open
-    }
-
-    func run() async {
-        do { for try await (message, attachment) in link.messages { await handle(message, attachment) } } catch {}
-        shell?.detach(link)
-    }
-
-    private func handle(_ message: ControlMessage, _ attachment: Data) async {
-        switch message {
-        case .terminalOpen(let request):
-            do {
-                switch try await open(request) {
-                case .shell(let shell, let pass):
-                    self.shell = shell
-                    shell.attach(link, pass: pass, position: shell.id == request.id ? request.position : 0, columns: request.columns, rows: request.rows)
-                case .locked(let why): link.send(.terminalLocked(why))
-                }
-            } catch { link.send(.terminalClosed(.init(.refused, error.localizedDescription))) }
-        case .terminalInput: shell?.type(attachment, from: link)
-        case .terminalSeen(let position): shell?.seen(position, by: link)
-        case .terminalResize(let columns, let rows): shell?.resize(columns: columns, rows: rows, by: link)
-        case .terminalEnd: shell?.terminate()
-        case .ping(let n): link.send(.pong(n))
-        default: break
         }
     }
 }

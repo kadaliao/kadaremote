@@ -34,6 +34,11 @@ struct TerminalWindow: View {
         } message: { Text("里面正在运行的命令也会停止。只关窗口的话，命令会继续运行。") }
         .onAppear { if bridge == nil { bridge = TerminalBridge(app.terminal(for: id)) } }
         .onDisappear { bridge?.close(); bridge = nil }
-        .onChange(of: bridge?.terminal.state) { _, now in if now == .open { bridge?.focus() } }
+        .onChange(of: bridge?.terminal.state) { _, now in
+            guard now == .open else { return }
+            bridge?.focus()
+            // The main window may have given up while this went on trying.
+            app.reopenSession(id)
+        }
     }
 }

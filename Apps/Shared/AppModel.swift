@@ -49,6 +49,9 @@ final class AppModel {
 
     func terminal(for id: UUID) -> RemoteTerminal { RemoteTerminal(deviceID: id, store: store, identity: identity, me: me) }
 
+    /// Connects again if there is a session that has given up.
+    func reopenSession(_ id: UUID) { sessions[id]?.open() }
+
     func closeSession(_ id: UUID) { sessions.removeValue(forKey: id)?.close() }
 
     func remove(_ id: UUID) {

@@ -5,10 +5,13 @@
 #endif
 
 #if TARGET_OS_OSX
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -55,5 +58,37 @@ pid_t KDSpawnOnTerminal(const char *path, char *const argv[], char *const envp[]
     }
     *terminal = near;
     return child;
+}
+
+pid_t KDSpawnApart(const char *path, char *const argv[], char *const envp[], int input) {
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_t files;
+    posix_spawnattr_init(&attributes);
+    posix_spawn_file_actions_init(&files);
+    sigset_t all, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    posix_spawnattr_setsigdefault(&attributes, &all);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    // Permissions for folders are otherwise looked up with the app that started it, which may
+    // be gone by then. Private, so only if it is there.
+    int (*disclaim)(posix_spawnattr_t *, int) = dlsym(RTLD_DEFAULT, "responsibility_spawnattrs_setdisclaim");
+    if (disclaim) disclaim(&attributes, 1);
+    posix_spawn_file_actions_adddup2(&files, input, 0);
+    posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    pid_t child = -1;
+    int why = posix_spawn(&child, path, &files, &attributes, argv, envp);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attributes);
+    if (why == 0) return child;
+    errno = why;
+    return -1;
+}
+
+int KDHasChildren(pid_t process) {
+    pid_t some[8];
+    return proc_listchildpids(process, some, sizeof some) > 0;
 }
 #endif

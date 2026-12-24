@@ -37,6 +37,8 @@ final class HostModel {
         if let port = UInt16(exactly: d.integer(forKey: "port")), port > 1023 { options.port = port }
         service = try HostService(options: options, directory: directory)
         service.allowsTerminals = d.bool(forKey: "allowTerminal")
+        // For trying it out in a dry run.
+        if d.object(forKey: "keepsTerminals") != nil { service.keepsTerminals = d.bool(forKey: "keepsTerminals") }
         enabled = d.bool(forKey: "hosting")
         staysAwake = d.bool(forKey: "staysAwake")
         if enabled { service.start() }

@@ -34,7 +34,13 @@ struct DeviceView: View {
                 .fullScreenCover(item: $desktop) { model in
                     if let files { DesktopScreen(model: model, files: files) { desktop = nil; session.reloadApps() } }
                 }
-                .fullScreenCover(item: $terminal) { t in TerminalScreen(terminal: t, name: device.title) { terminal = nil } }
+                .fullScreenCover(item: $terminal) { t in
+                    TerminalScreen(terminal: t, name: device.title) {
+                        terminal = nil
+                        // It may have given up while the terminal went on trying.
+                        session.open()
+                    }
+                }
                 .sheet(isPresented: $showsFiles) { if let files { FilesView(files: files, session: session) } }
                 .sheet(isPresented: $showsInfo) { DeviceInfoView(device: device, session: session) }
                 .alert("重命名", isPresented: $renaming) {
