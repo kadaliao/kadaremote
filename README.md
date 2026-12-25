@@ -141,6 +141,7 @@ Android 版是新写的，照着 iPhone 版的功能做，目前只在模拟器�
 
 Android 版需要 JDK 17 以上和 Android SDK（装 Android Studio 就都有），不需要 Xcode。`make android` 默认用本机的调试证书签名，自己装没有问题；
 要分发给别人，在 `Apps/Android/keystore.properties` 里写上 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，就会改用你的证书。
+签名密钥和发版步骤见 [docs/android-release.md](docs/android-release.md)。
 
 `make mac` 默认用 Developer ID 证书签名，没有证书就用 `make mac SIGN=-`，代价是每次重新构建后要重新授予系统权限。
 在 Xcode 里直接构建时，会问是否信任 SwiftTerm 的构建插件，它只用来记录版本号。
