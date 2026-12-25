@@ -129,6 +129,20 @@ import Testing
 }
 
 @Suite struct Crypto {
+    /// Whatever the newest packet is, none that was taken before is taken again.
+    @Test func replaysAreRejectedAtTheEdgeOfTheWindow() throws {
+        let key = SymmetricKey(size: .bits256)
+        let tx = DatagramCipher(connectionID: 1, sendKey: key, receiveKey: key), rx = DatagramCipher(connectionID: 1, sendKey: key, receiveKey: key)
+        let packets = try (0..<2300).map { _ in try tx.seal(.audio, Data()) }
+        for (i, packet) in packets.enumerated() {
+            _ = try rx.open(packet)
+            guard i >= 1900 else { continue }
+            for old in max(0, i - 2120)...max(0, i - 1900) {
+                #expect(throws: (any Error).self) { try rx.open(packets[old]) }
+            }
+        }
+    }
+
     @Test func datagramsRejectReplayAndTampering() throws {
         let a = SymmetricKey(size: .bits256), b = SymmetricKey(size: .bits256)
         let tx = DatagramCipher(connectionID: 9, sendKey: a, receiveKey: b), rx = DatagramCipher(connectionID: 9, sendKey: b, receiveKey: a)

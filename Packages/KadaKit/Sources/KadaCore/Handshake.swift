@@ -127,7 +127,7 @@ public final class DatagramCipher: @unchecked Sendable {
     private let lock = NSLock()
     private var nextPacket: UInt64 = 1
     private var highest: UInt64 = 0
-    /// Bit i set: packet `highest - i` was seen.
+    /// Bit i of word w: packet `(some multiple of 2048) + 64w + i` was seen. Holds the word of `highest` and the 31 before it.
     private var window = [UInt64](repeating: 0, count: 32)
 
     public init(connectionID: UInt32, sendKey: SymmetricKey, receiveKey: SymmetricKey) {
@@ -179,8 +179,8 @@ public final class DatagramCipher: @unchecked Sendable {
 
     private func seen(_ n: UInt64) -> Bool {
         if n > highest { return false }
-        let age = highest - n
-        if n == 0 || age >= UInt64(window.count * 64) { return true }
+        // Counted in words: the packets just under 2048 behind share theirs with the newest.
+        if n == 0 || highest / 64 - n / 64 >= UInt64(window.count) { return true }
         return window[Int((n / 64) % UInt64(window.count))] & (1 << (n % 64)) != 0
     }
 
