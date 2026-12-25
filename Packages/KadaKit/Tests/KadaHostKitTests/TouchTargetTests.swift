@@ -40,11 +40,16 @@ private struct Scene {
 }
 
 @Suite struct CrashGuard {
-    @Test(arguments: [("L", true), ("N", false), ("LN", false), ("NL", true), ("", false)]) func locksIfThatWasTheLastWord(words: String, locks: Bool) throws {
+    @Test(arguments: [("L", true), ("N", false), ("LN", false), ("NL", true), ("", false)]) func actsIfThatWasTheLastWord(words: String, acts: Bool) throws {
         let pipe = Pipe()
         try pipe.fileHandleForWriting.write(contentsOf: Data(words.utf8))
         try pipe.fileHandleForWriting.close()
-        #expect(LockGuard.waitForEnd(of: pipe.fileHandleForReading.fileDescriptor) == locks)
+        #expect(EndWatch.waitForEnd(of: pipe.fileHandleForReading.fileDescriptor) == acts)
+    }
+
+    @Test func reopensWithWhatItWasOpenedWith() {
+        #expect(ReopenGuard.original(["-port", "4000", "-reopened", "3", "-ApplePersistenceIgnoreState", "YES", "-dryRun", "YES"]) == ["-port", "4000", "-dryRun", "YES"])
+        #expect(ReopenGuard.original([]) == [])
     }
 }
 

@@ -20,11 +20,13 @@ final class HostModel {
         didSet {
             UserDefaults.standard.set(enabled, forKey: "hosting")
             enabled ? service.start() : service.stop()
+            reopening?.isOn = enabled
             keepAwake()
         }
     }
     var staysAwake: Bool { didSet { UserDefaults.standard.set(staysAwake, forKey: "staysAwake"); keepAwake() } }
 
+    @ObservationIgnored private var reopening: ReopenGuard?
     @ObservationIgnored private var assertion: IOPMAssertionID = 0
     @ObservationIgnored private var activity: NSObjectProtocol?
 
@@ -42,6 +44,7 @@ final class HostModel {
         enabled = d.bool(forKey: "hosting")
         staysAwake = d.bool(forKey: "staysAwake")
         if enabled { service.start() }
+        if !d.bool(forKey: "dryRun") || d.bool(forKey: "reopens") { reopening = ReopenGuard(isOn: enabled) }
         Task { [weak self] in
             while let self {
                 refresh()

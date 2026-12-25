@@ -8,6 +8,7 @@ import SwiftUI
 enum Main {
     static func main() {
         LockGuard.runIfAsked()
+        ReopenGuard.runIfAsked()
         ShellKeeper.runIfAsked()
         KadaRemoteMacApp.main()
     }
@@ -87,7 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let atLogin = event?.eventID == AEEventID(kAEOpenApplication) && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        if atLogin {
+        // Nobody asked for a window then.
+        if atLogin || ReopenGuard.count > 0 {
             for w in windows { w.close() }
             NSApp.setActivationPolicy(.accessory)
         }
