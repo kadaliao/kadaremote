@@ -2,6 +2,8 @@
 <h1 align="center">KadaRemote</h1>
 <p align="center">原生的远程桌面，走 Tailscale 或局域网，在手机上也好用。</p>
 
+<p align="center"><img src="docs/images/hero.webp" width="880" alt="横着拿和竖着拿的 iPhone，都在操作同一台 Mac 的桌面"></p>
+
 Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是控制端。没有自己的账号系统和中转服务器，画面和操作全程端到端加密。
 
 - **真的是触屏**：点哪里就按哪里，滑动推着内容走，滑块和窗口直接拖，点输入框自动弹键盘。没点准时自动落到旁边的按钮上。
@@ -13,6 +15,30 @@ Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是�
 - **三种键盘**：系统输入法（支持中文组字）、快捷键、完整的电脑键盘。
 - **差网络也清楚**：丢的包先用冗余补，补不上再重传，不靠降画质硬扛。
 - 还有声音、剪贴板同步、文件传输、多显示器和自动重连。
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/device.webp" width="200" alt="设备页：桌面缩略图、文件传输、终端、观看模式、虚拟屏幕、隐私屏和快速启动"></td>
+    <td align="center"><img src="docs/images/upright.webp" width="200" alt="竖着拿时，电脑画面铺满手机的高度"></td>
+    <td align="center"><img src="docs/images/panel.webp" width="200" alt="从悬浮球打开的控制中心"></td>
+    <td align="center"><img src="docs/images/files.webp" width="200" alt="在手机上浏览电脑的下载文件夹"></td>
+  </tr>
+  <tr>
+    <td align="center">设备页</td>
+    <td align="center">竖着拿，左右推着看</td>
+    <td align="center">控制中心</td>
+    <td align="center">从电脑下载文件</td>
+  </tr>
+</table>
+
+<p align="center"><img src="docs/images/keyboards.webp" width="820" alt="三种键盘：半透明的电脑键盘、快捷键、系统输入法"></p>
+<p align="center">三种键盘：完整的电脑键盘、快捷键、系统输入法</p>
+
+Mac 控制另一台 Mac 时，对方的桌面就是一个普通窗口：
+
+<p align="center"><img src="docs/images/mac-to-mac.webp" width="820" alt="Mac 上的远程桌面窗口，标题栏里显示连接方式、延迟和帧率"></p>
+
+截图里的桌面、文件和设备都是演示用的。
 
 ## 安装
 
@@ -26,6 +52,8 @@ Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是�
 2. 在手机上打开 KadaRemote，扫“本机”页的二维码。
 3. 点设备，再点“进入桌面”。
 
+<p align="center"><img src="docs/images/this-mac.webp" width="720" alt="Mac 上的“本机”页：远程控制开关、配对二维码和配对码、可以直接连接的设备"></p>
+
 电脑锁屏时也能连上，看到的是锁屏界面。电脑重启后要先在本机登录一次，才能再远程连上。
 
 ## 直连还是中转
@@ -37,6 +65,8 @@ Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是�
 
 在设备页点“隐私屏”再进入桌面，或者进去以后在控制中心里打开。电脑自己的显示器会全黑，只写着“这台 Mac 正在被远程使用”。
 
+<p align="center"><img src="docs/images/privacy.webp" width="820" alt="电脑的显示器是黑的，手机上照常看到桌面"></p>
+
 - 断开时先锁定电脑，再恢复显示。可以在控制中心里关掉“断开后锁定电脑”。
 - 网络意外断开时，会先黑着等 60 秒；没有重新连上，就锁定电脑。
 - KadaRemote 自己退出时（不管是正常退出还是出错），黑屏会跟着消失，电脑随即自动锁定。关掉“断开后锁定电脑”就不锁。
@@ -46,6 +76,8 @@ Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是�
 ## 远程终端
 
 先在被控的 Mac 上打开 KadaRemote，在“本机”页里打开“允许打开终端”，然后在手机的设备页点“终端”，输入这台 Mac 的登录密码。这个开关默认是关的，因为终端在锁屏时也能用。
+
+<p align="center"><img src="docs/images/terminal.webp" width="820" alt="手机竖着和横着使用远程终端，键盘上方有 esc、tab、ctrl 和方向键"></p>
 
 - 每次打开都要输密码，由电脑核对，手机不保存。切到别的 App、断网重连不用再输。连续输错 5 次要等 1 分钟，再错等得更久。
 - 用的是你自己的登录 shell，和在“终端”App 里一样。不需要录屏和辅助功能权限。
