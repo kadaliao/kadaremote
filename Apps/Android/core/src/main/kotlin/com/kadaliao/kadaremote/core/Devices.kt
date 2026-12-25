@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -180,6 +181,16 @@ object Prober {
     }
 }
 
+/**
+ * Puts [data] in place of this file. It is written beside the old one and has to reach the disk
+ * before the rename: otherwise a power cut can leave an empty file under the final name.
+ */
+fun File.replaceWith(data: ByteArray) {
+    val fresh = File("$path.new")
+    FileOutputStream(fresh).use { it.write(data); it.fd.sync() }
+    if (!fresh.renameTo(this)) throw IOException("cannot replace $name")
+}
+
 /** Computers this viewer knows, saved between launches. Used on the main thread. */
 class DeviceStore(directory: File) {
     private val file = File(directory, "devices.json")
@@ -195,11 +206,8 @@ class DeviceStore(directory: File) {
 
     private fun save(new: List<SavedDevice>) {
         _devices.value = new
-        // Written beside the old file first, so that a crash cannot leave half of it.
-        val fresh = File(file.path + ".new")
         try {
-            fresh.writeText(wireJson.encodeToString(ListSerializer(SavedDevice.serializer()), new))
-            fresh.renameTo(file)
+            file.replaceWith(wireJson.encodeToString(ListSerializer(SavedDevice.serializer()), new).toByteArray())
         } catch (_: IOException) {}
     }
 
