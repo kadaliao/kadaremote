@@ -1,6 +1,7 @@
 <p align="center"><img src="docs/icon.png" width="112" height="112" alt="KadaRemote 图标"></p>
 <h1 align="center">KadaRemote</h1>
 <p align="center">原生的远程桌面，走 Tailscale 或局域网，在手机上也好用。</p>
+<p align="center"><a href="https://kadaliao.github.io/kadaremote/">网站，可以在线试一试</a></p>
 
 <p align="center"><img src="docs/images/hero.webp" width="880" alt="横着拿和竖着拿的 iPhone，都在操作同一台 Mac 的桌面"></p>
 

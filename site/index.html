@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>KadaRemote：在手机上也好用的 Mac 远程桌面</title>
+<meta name="description" content="原生的远程桌面。用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，全程端到端加密，不用注册账号。免费开源。">
+<link rel="canonical" href="https://kadaliao.github.io/kadaremote/">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1736" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:title" content="KadaRemote：在手机上也好用的 Mac 远程桌面">
+<meta property="og:description" content="用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。">
+<meta property="og:url" content="https://kadaliao.github.io/kadaremote/">
+<meta property="og:image" content="https://kadaliao.github.io/kadaremote/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="image" href="desktop.webp">
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #fff; --ink: #0f1c44; --soft: #56628a; --line: #d9e1f3; --wash: #edf3ff;
+  --blue: #1f5eff; --on-blue: #fff; --peach: #f7a98e;
+  --edge: clamp(20px, 5vw, 64px);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #0d1736; --ink: #eef2ff; --soft: #a5b1d8; --line: #2a3768; --wash: #16224a; --blue: #7da2ff; --on-blue: #0d1736; }
+}
+* { box-sizing: border-box; margin: 0; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+body { background: var(--paper); color: var(--ink); font: 17px/1.75 -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+a { color: var(--blue); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; border-radius: 6px; }
+img { display: block; max-width: 100%; height: auto; }
+code { font: .88em/1.6 ui-monospace, "SF Mono", Menlo, monospace; }
+.wrap { max-width: 1200px; margin-inline: auto; padding-inline: var(--edge); }
+
+.top { display: flex; align-items: center; gap: 10px; padding-block: 20px; font-weight: 600; }
+.top img { width: 30px; height: 30px; border-radius: 7px; }
+.top nav { margin-left: auto; display: flex; gap: 24px; font-weight: 400; font-size: 15px; }
+.top nav a { color: var(--ink); text-decoration: none; }
+.top nav a:hover { text-decoration: underline; }
+
+.intro { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 24px 56px; align-items: end; padding-block: clamp(16px, 2.4vw, 32px) clamp(24px, 2.6vw, 36px); }
+h1 { font-size: clamp(38px, 6.1vw, 78px); line-height: 1.14; font-weight: 700; letter-spacing: -.025em; }
+h1 span { display: block; white-space: nowrap; }
+.intro p { color: var(--soft); max-width: 27em; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-top: 18px; }
+.button { display: inline-block; padding: 11px 24px; border-radius: 12px; background: var(--blue); color: var(--on-blue); font-weight: 600; text-decoration: none; line-height: 1.5; }
+.button:hover { filter: brightness(1.08); }
+.intro .note { margin-top: 12px; font-size: 14px; line-height: 1.6; }
+
+/* The demo: one desktop, seen on the Mac and on the phone. */
+.demo { position: relative; --w: 100%; user-select: none; -webkit-user-select: none; }
+.stage { position: relative; }
+.mac { position: absolute; left: 0; top: 0; }
+.mac .bezel { background: #05070d; border-radius: 1.6em; padding: .8em; box-shadow: 0 0 0 1px #2c3040, 0 1.6em 3.4em -1em rgba(15, 28, 68, .4); font-size: 14px; }
+.screen { position: relative; overflow: hidden; background: #000; }
+.mac .screen { border-radius: .8em; aspect-ratio: 1440 / 900; }
+.mac .leg { width: 17%; height: 4.6em; margin: 0 auto; background: linear-gradient(#8d93a5, #b9bfcd 40%); font-size: 14px; }
+.mac .foot { width: 34%; height: .9em; margin: 0 auto; border-radius: .5em .5em 0 0; background: linear-gradient(#d3d8e3, #a7adbd); font-size: 14px; }
+.desk { position: absolute; left: 0; top: 0; width: 1440px; height: 900px; transform-origin: 0 0; }
+.desk > img { width: 1440px; height: 900px; max-width: none; }
+.todo { position: absolute; display: flex; gap: 11px; align-items: flex-start; padding: 5.5px 0; border: 0; background: #fff; color: #1d1d1f; font: 16px/1.55 -apple-system, "PingFang SC", sans-serif; text-align: left; cursor: pointer; }
+.todo i { flex: none; width: 19px; height: 19px; margin-top: 2px; border: 1.6px solid #c7c7cc; border-radius: 50%; display: grid; place-items: center; transition: background .15s, border-color .15s; }
+.todo svg { opacity: 0; transform: scale(.4); transition: opacity .15s, transform .2s; }
+.todo[aria-checked=true], .todo.on { color: #8e8e93; }
+.todo[aria-checked=true] i, .todo.on i { background: #f7b500; border-color: #f7b500; }
+.todo[aria-checked=true] svg, .todo.on svg { opacity: 1; transform: none; }
+.pointer { position: absolute; left: 0; top: 0; width: 34px; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)); transition: transform .28s cubic-bezier(.2, .8, .3, 1); }
+.cover { position: absolute; inset: 0; background: #000; color: #8c8c8c; display: grid; place-content: center; text-align: center; opacity: 0; transition: opacity .35s; pointer-events: none; font-size: clamp(9px, 1.1vw, 13px); line-height: 1.9; }
+.cover b { font-size: 1.75em; font-weight: 600; color: #a9a9a9; }
+.private .cover { opacity: 1; }
+
+.phone { position: absolute; background: #05070d; box-shadow: 0 0 0 1px #3a4054, 0 0 0 3px #11141d, 0 1.6em 3em -.6em rgba(15, 28, 68, .55); transition: width .5s cubic-bezier(.3, .8, .3, 1), height .5s cubic-bezier(.3, .8, .3, 1), left .5s cubic-bezier(.3, .8, .3, 1), top .5s cubic-bezier(.3, .8, .3, 1); }
+.phone .screen { position: absolute; cursor: pointer; touch-action: pan-y; }
+.phone .desk { transition: transform .5s cubic-bezier(.3, .8, .3, 1); }
+.phone .desk.held { transition: none; }
+.ball { position: absolute; display: grid; place-content: center; text-align: center; border-radius: 50%; background: rgba(40, 44, 60, .62); color: #fff; line-height: 1.15; pointer-events: none; transition: right .5s, top .5s; }
+.ball small { font-size: .62em; opacity: .8; }
+.touch { position: absolute; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; background: var(--peach); opacity: 0; pointer-events: none; }
+.touch.go { animation: touch .6s ease-out; }
+@keyframes touch { 0% { opacity: .85; transform: scale(.45); } 35% { opacity: .75; transform: scale(.8); } 100% { opacity: 0; transform: scale(1.35); } }
+
+.try { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding-bottom: 20px; font-size: 15px; }
+.try p { color: var(--soft); margin-right: auto; }
+.pick { display: flex; border: 0; padding: 3px; border-radius: 11px; background: var(--wash); }
+.pick button { border: 0; background: none; color: var(--soft); font: inherit; line-height: 1.5; padding: 5px 16px; border-radius: 8px; cursor: pointer; }
+.pick button[aria-pressed=true] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(15, 28, 68, .18); }
+.switch { display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; padding: 5px 0; }
+.switch i { width: 46px; height: 28px; border-radius: 14px; background: #b7c0d8; position: relative; transition: background .2s; }
+.switch i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
+.switch[aria-checked=true] i { background: #28b14c; }
+.switch[aria-checked=true] i::after { transform: translateX(18px); }
+
+section { padding-top: clamp(88px, 11vw, 152px); }
+h2 { font-size: clamp(27px, 3.5vw, 44px); line-height: 1.28; letter-spacing: -.015em; font-weight: 700; max-width: 18em; }
+h2 span { display: inline-block; }
+h2 + p { margin-top: 16px; }
+section p { max-width: 36em; }
+.lead { color: var(--soft); }
+.side { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 40px 64px; align-items: center; }
+.side.flip { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.side.flip > :first-child { order: 2; }
+.side ul { margin-top: 20px; }
+ul, ol { padding-left: 1.2em; }
+li + li { margin-top: 6px; }
+li::marker { color: var(--soft); }
+.phones { display: grid; grid-template-columns: repeat(3, minmax(0, 220px)); justify-content: space-between; gap: 24px; margin-top: 64px; padding-inline: clamp(0px, 5vw, 80px); }
+.phones figcaption { margin-top: 12px; text-align: center; font-size: 15px; color: var(--soft); }
+.wide { margin-top: 40px; margin-inline: auto; }
+
+dl.more { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 34px 64px; margin-top: 40px; }
+dl.more dt { font-weight: 600; font-size: 19px; }
+dl.more dd { margin: 4px 0 0; color: var(--soft); max-width: 30em; }
+
+ol.steps { margin-top: 24px; padding: 0; list-style: none; counter-reset: s; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 2.1em 1fr; margin: 0; padding-block: 14px; }
+ol.steps li::before { content: counter(s); color: var(--blue); font-weight: 700; font-size: 1.25em; line-height: 1.4; }
+.brew { display: flex; align-items: center; gap: 8px; margin-top: 24px; padding: 8px 8px 8px 18px; border-radius: 12px; background: var(--wash); max-width: 34em; }
+.brew code { flex: 1; min-width: 0; }
+.brew button { flex: none; border: 0; border-radius: 8px; padding: 6px 14px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.state { background: var(--wash); margin-top: clamp(88px, 11vw, 152px); padding-block: clamp(56px, 7vw, 96px); }
+.state .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px 64px; }
+.state h2 { font-size: clamp(23px, 2.4vw, 30px); }
+.state ul { margin-top: 16px; }
+footer { display: flex; flex-wrap: wrap; gap: 8px 28px; padding-block: 36px 52px; font-size: 15px; color: var(--soft); }
+footer span { margin-right: auto; }
+footer a { color: inherit; }
+
+@media (max-width: 860px) {
+  .intro, .side, .side.flip, dl.more, .state .two { grid-template-columns: minmax(0, 1fr); }
+  .side.flip > :first-child { order: 0; }
+  h1 { font-size: clamp(34px, 10.4vw, 64px); }
+  .phones { gap: 14px; padding: 0; margin-top: 44px; }
+  .phones figcaption { font-size: 13px; }
+  .try p { flex-basis: 100%; }
+  .mac .bezel, .mac .leg, .mac .foot { font-size: 8px; }
+}
+@media (max-width: 480px) { .top nav a:nth-child(2) { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation-duration: .01ms !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header class="wrap top">
+  <img src="icon.png" alt="" width="30" height="30">KadaRemote
+  <nav aria-label="主要链接"><a href="#start">怎么开始</a><a href="#state">目前的状态</a><a href="https://github.com/kadaliao/kadaremote">GitHub</a></nav>
+</header>
+
+<main>
+<div class="wrap">
+  <div class="intro">
+    <h1><span>在手机上点哪里，</span><span>Mac 就按哪里。</span></h1>
+    <div>
+      <p>KadaRemote 是原生的远程桌面。用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。</p>
+      <div class="get"><a class="button" href="https://github.com/kadaliao/kadaremote/releases/latest">下载 Mac 版</a><a href="https://github.com/kadaliao/kadaremote">查看源代码</a></div>
+      <p class="note">免费，需要 macOS 15。iPhone 和 iPad 版还没上架，要用 <a href="https://github.com/kadaliao/kadaremote#构建">Xcode 自己装</a>。</p>
+    </div>
+  </div>
+
+  <div class="demo" id="demo">
+    <div class="try">
+      <p id="hint">动手试试：在这台手机上勾一条待办，看 Mac 那边。</p>
+      <div class="pick" role="group" aria-label="手机方向"><button type="button" data-hold="up" aria-pressed="true">竖着拿</button><button type="button" data-hold="side" aria-pressed="false">横着拿</button></div>
+      <button class="switch" type="button" role="switch" aria-checked="false" id="private">隐私屏<i></i></button>
+    </div>
+    <div class="stage">
+      <div class="mac" aria-hidden="true">
+        <div class="bezel"><div class="screen">
+          <div class="desk"><img src="desktop.webp" alt="" width="1440" height="900"><svg class="pointer" viewBox="0 0 34 48" fill="#000" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"><path d="M3 2v33l8-7.500 5.500 13.500 6.500-2.700-5.500-13.300H29Z"/></svg></div>
+          <div class="cover"><b>这台 Mac 正在被远程使用</b>连按三下 Esc，锁定电脑并结束隐私屏</div>
+        </div></div>
+        <div class="leg"></div><div class="foot"></div>
+      </div>
+      <div class="phone" role="group" aria-label="演示：手机上看到的 Mac 桌面">
+        <div class="screen">
+          <div class="desk"><img src="desktop.webp" alt="Mac 桌面上开着一份待办清单" width="1440" height="900" draggable="false"></div>
+          <div class="ball" aria-hidden="true">21<small>局域网</small></div>
+          <div class="touch"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <section class="side">
+    <div>
+      <h2><span>键盘是半透明的，</span><span>不挡住大半个画面</span></h2>
+      <p class="lead">点到输入框，键盘自动弹出。三种随时切换：</p>
+      <ul>
+        <li>完整的电脑键盘，⌘、⌥、⌃ 和方向键都在</li>
+        <li>常用快捷键，一点就发过去</li>
+        <li>手机自己的输入法，中文照常组字</li>
+      </ul>
+    </div>
+    <img src="images/keyboards.webp" width="1640" height="1059" loading="lazy" alt="三种键盘：半透明的电脑键盘、快捷键、系统输入法">
+  </section>
+
+  <div class="phones">
+    <figure><img src="images/device.webp" width="480" height="944" loading="lazy" alt="设备页：桌面缩略图、文件传输、终端、观看模式、虚拟屏幕、隐私屏和快速启动"><figcaption>先看一眼桌面，再决定进不进</figcaption></figure>
+    <figure><img src="images/panel.webp" width="480" height="944" loading="lazy" alt="从悬浮球打开的控制中心"><figcaption>常用操作都在悬浮球里</figcaption></figure>
+    <figure><img src="images/files.webp" width="480" height="944" loading="lazy" alt="在手机上浏览电脑的下载文件夹"><figcaption>把电脑里的文件拿到手机</figcaption></figure>
+  </div>
+
+  <section class="side flip">
+    <div>
+      <h2><span>不进桌面，</span><span>直接用命令行</span></h2>
+      <p class="lead">终端跑在电脑上，不靠手机连着。</p>
+      <ul>
+        <li>切到别的 App 或断网，命令照样跑，回来接着看</li>
+        <li>Mac 上的 KadaRemote 退出或更新，命令也不停</li>
+        <li>每次打开都要输这台 Mac 的登录密码，由电脑核对</li>
+      </ul>
+    </div>
+    <img src="images/terminal.webp" width="1640" height="1078" loading="lazy" alt="手机竖着和横着使用远程终端，键盘上方有 esc、tab、ctrl 和方向键">
+  </section>
+
+  <section>
+    <h2><span>坐在一台 Mac 前，</span><span>用另一台 Mac</span></h2>
+    <p class="lead">同一个 App 既能被控，也能控制别的 Mac。对方的桌面就是一个普通窗口。</p>
+    <img class="wide" src="images/mac-to-mac.webp" width="1640" height="1155" loading="lazy" style="max-width:min(100%,920px)" alt="Mac 上的远程桌面窗口，标题栏里显示连接方式、延迟和帧率">
+  </section>
+
+  <section>
+    <h2>还有这些</h2>
+    <dl class="more">
+      <div><dt>隐私屏</dt><dd>你在远处操作时，电脑自己的显示器是黑的。断开时先锁定电脑，再恢复显示。</dd></div>
+      <div><dt>虚拟屏幕</dt><dd>给电脑加一块只有远程看得到的屏幕，可以按手机的形状来，也可以当扩展屏。</dd></div>
+      <div><dt>差网络也清楚</dt><dd>丢的包先用冗余补，补不上再重传，不靠降低画质硬扛。</dd></div>
+      <div><dt>看得到怎么连的</dt><dd>悬浮球直接显示延迟，以及现在是直连、中转还是局域网。</dd></div>
+      <div><dt>崩溃了自己回来</dt><dd>你在外面时，Mac 上的 KadaRemote 万一崩溃，几秒后会自己重新打开，手机随后接上。</dd></div>
+      <div><dt>声音、剪贴板、多显示器</dt><dd>电脑的声音在手机上放，两边复制粘贴互通，几块显示器之间随时切换。</dd></div>
+    </dl>
+  </section>
+
+  <section class="side" id="start">
+    <div>
+      <h2>怎么开始</h2>
+      <ol class="steps">
+        <li><span>在 Mac 上装好并打开 KadaRemote，按提示允许录屏和辅助功能。</span></li>
+        <li><span>在手机上打开 KadaRemote，扫“本机”页的二维码。</span></li>
+        <li><span>点设备，再点“进入桌面”。</span></li>
+      </ol>
+      <div class="brew"><code id="brew">brew install --cask kadaliao/tap/kadaremote</code><button type="button" id="copy" aria-live="polite">复制</button></div>
+      <p class="lead" style="margin-top:16px;font-size:15px">不在同一个网络时，两边都装上 <a href="https://tailscale.com/download">Tailscale</a> 并登录同一个账号，就能连上。</p>
+    </div>
+    <img src="images/this-mac.webp" width="1440" height="1044" loading="lazy" alt="Mac 上的“本机”页：远程控制开关、配对二维码和配对码、可以直接连接的设备">
+  </section>
+</div>
+
+<div class="state" id="state"><div class="wrap two">
+  <div>
+    <h2>谁能连上你的 Mac</h2>
+    <ul>
+      <li>画面和操作全程端到端加密，没有自己的账号系统和中转服务器。</li>
+      <li>新设备要输入 8 位配对码，10 分钟换一次，用过就作废。</li>
+      <li>登录同一个 Tailscale 账号的设备不用配对码。和别人共用账号时，请关掉这一项。</li>
+      <li>远程终端默认是关的，要在 Mac 上先打开。</li>
+    </ul>
+  </div>
+  <div>
+    <h2>目前的状态</h2>
+    <ul>
+      <li>还在早期。真 iPhone 经局域网和 Tailscale 直连已经用起来了。</li>
+      <li>笔记本自带屏幕上的虚拟屏幕和隐私屏、经 Tailscale 中转、从手机发送文件，这些还没有充分验证。</li>
+      <li>电脑重启后要先在本机登录一次，才能再远程连上。</li>
+      <li>遇到问题请提 <a href="https://github.com/kadaliao/kadaremote/issues">issue</a>。</li>
+    </ul>
+  </div>
+</div></div>
+</main>
+
+<footer class="wrap">
+  <span>页面里的桌面、文件和设备都是演示用的。</span>
+  <a href="https://github.com/kadaliao/kadaremote/releases">更新记录</a><a href="https://github.com/kadaliao/kadaremote/blob/main/docs/design.md">设计说明</a><a href="https://github.com/kadaliao/kadaremote/blob/main/LICENSE">MIT 许可证</a>
+</footer>
+
+<script>
+(() => {
+  const demo = document.getElementById('demo'), stage = demo.querySelector('.stage'), mac = demo.querySelector('.mac'), phone = demo.querySelector('.phone')
+  const macDesk = mac.querySelector('.desk'), glass = phone.querySelector('.screen'), desk = phone.querySelector('.desk')
+  const pointer = mac.querySelector('.pointer'), ball = phone.querySelector('.ball'), touch = phone.querySelector('.touch'), hint = document.getElementById('hint')
+  // Where the picture of the desktop has its to-dos.
+  const rows = [['版本号改到 2.4', 185.4, 1], ['回归测试全部跑完', 221.2, 1], ['更新说明校对一遍', 257, 1], ['打包、公证、上传安装包', 292.8, 0], ['官网下载链接换成新版', 328.6, 0], ['给测试用户发邮件', 364.4, 0], ['盯一小时错误率', 454.5, 0], ['回复商店里的新评论', 490.3, 0], ['整理下个版本要做的事', 526.1, 0]]
+  const tick = '<i><svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.500 4.500 4.200 7.200 9.500 1.500"/></svg></i>'
+  const todos = rows.map(([text, y, done]) => {
+    const make = tag => {
+      const e = document.createElement(tag)
+      e.className = 'todo'
+      e.innerHTML = tick + '<span>' + text + '</span>'
+      e.style.cssText = `left:554px;top:${y}px;width:332px;height:35.8px`
+      return e
+    }
+    const there = make('div'), here = make('button')
+    here.type = 'button'
+    here.setAttribute('role', 'checkbox')
+    macDesk.insertBefore(there, pointer)
+    desk.append(here)
+    const t = { x: 564, y: y + 17, done: !!done, show() { there.classList.toggle('on', t.done); here.setAttribute('aria-checked', t.done) } }
+    // Keyboards and screen readers; fingers are handled below.
+    here.addEventListener('click', e => { if (e.detail === 0) press(t.x, t.y) })
+    t.show()
+    return t
+  })
+
+  let upright = true, pan = .5, k = 1, scale = 1, room = 0, touched = false
+  const point = (x, y) => { pointer.style.transform = `translate(${x - 4}px, ${y - 3}px)` }
+
+  function lay() {
+    const w = demo.clientWidth, narrow = w < 700
+    const macW = narrow ? w * .94 : Math.min(w * .77, 900)
+    mac.style.width = macW + 'px'
+    macDesk.style.transform = `scale(${mac.querySelector('.screen').clientWidth / 1440})`
+    const macH = mac.offsetHeight
+    // A phone of 402 × 874 points and its frame.
+    const tall = narrow ? Math.max(430, w * 1.18) : Math.min(macH * 1.02, w * .56)
+    k = (upright ? tall : Math.min(tall, w)) / 900
+    const long = 900 * k, short = 428 * k, side = upright ? short : long, high = upright ? long : short
+    const top = narrow ? macH * .62 : upright ? Math.max(0, macH - long + 6) : macH - short + 6
+    stage.style.height = Math.max(macH, top + high, narrow ? macH * .62 + tall : 0) + 'px'
+    Object.assign(phone.style, { width: side + 'px', height: high + 'px', left: w - side - (narrow ? 0 : 4) + 'px', top: top + 'px', borderRadius: 68 * k + 'px' })
+    Object.assign(glass.style, { inset: 13 * k + 'px', borderRadius: 55 * k + 'px' })
+    Object.assign(ball.style, { width: 54 * k + 'px', height: 54 * k + 'px', fontSize: 16 * k + 'px', right: (upright ? 8 : 62) * k + 'px', top: (upright ? 420 : 110) * k + 'px' })
+    place()
+  }
+
+  function place() {
+    const w = (upright ? 402 : 874) * k, h = (upright ? 874 : 402) * k, bar = upright ? 58 * k : 0
+    scale = (h - bar) / 900
+    room = 1440 * scale - w
+    const x = room > 0 ? -room * pan : -room / 2
+    desk.style.transform = `translate(${x}px, ${bar}px) scale(${scale})`
+  }
+
+  function press(x, y) {
+    touched = true
+    // Close to something is good enough.
+    const far = t => Math.abs(y - t.y), near = x > 540 && x < 892 && todos.filter(t => far(t) < 30).sort((a, b) => far(a) - far(b))[0]
+    if (near) { near.done = !near.done; near.show(); x = near.x; y = near.y }
+    point(x, y)
+    const d = desk.getBoundingClientRect(), g = glass.getBoundingClientRect()
+    touch.style.left = d.left - g.left + x * scale + 'px'
+    touch.style.top = d.top - g.top + y * scale + 'px'
+    touch.classList.remove('go')
+    void touch.offsetWidth
+    touch.classList.add('go')
+  }
+
+  let from = null
+  glass.addEventListener('pointerdown', e => { if (e.button === 0) from = { x: e.clientX, y: e.clientY, pan, moved: false, id: e.pointerId } })
+  glass.addEventListener('pointermove', e => {
+    if (!from || e.pointerId !== from.id) return
+    const dx = e.clientX - from.x
+    if (!from.moved && Math.hypot(dx, e.clientY - from.y) > 7) { from.moved = true; touched = true; glass.setPointerCapture(e.pointerId); desk.classList.add('held') }
+    if (from.moved && room > 0) { pan = Math.min(1, Math.max(0, from.pan - dx / room)); place() }
+  })
+  const end = e => {
+    if (!from || e.pointerId !== from.id) return
+    const tapped = e.type === 'pointerup' && !from.moved
+    from = null
+    desk.classList.remove('held')
+    if (!tapped) return
+    const d = desk.getBoundingClientRect(), x = (e.clientX - d.left) / scale, y = (e.clientY - d.top) / scale
+    if (x >= 0 && x <= 1440 && y >= 0 && y <= 900) press(x, y)
+  }
+  glass.addEventListener('pointerup', end)
+  glass.addEventListener('pointercancel', end)
+
+  demo.querySelectorAll('[data-hold]').forEach(b => b.addEventListener('click', () => {
+    upright = b.dataset.hold === 'up'
+    demo.querySelectorAll('[data-hold]').forEach(o => o.setAttribute('aria-pressed', o === b))
+    hint.textContent = upright ? '竖着拿时画面铺满手机，左右推着看。' : '横着拿时看得到整个桌面。'
+    lay()
+  }))
+  const cover = document.getElementById('private')
+  cover.addEventListener('click', () => {
+    const on = cover.getAttribute('aria-checked') !== 'true'
+    cover.setAttribute('aria-checked', on)
+    demo.classList.toggle('private', on)
+    hint.textContent = on ? 'Mac 的显示器黑了，手机上照常操作。' : 'Mac 的显示器又亮了。真的断开时，会先锁定电脑。'
+  })
+
+  point(1010, 640)
+  lay()
+  new ResizeObserver(lay).observe(demo)
+
+  // Shows once what a touch does, unless the visitor was faster.
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const seen = new IntersectionObserver(es => {
+      if (!es.some(e => e.isIntersecting)) return
+      seen.disconnect()
+      setTimeout(() => { if (!touched) press(todos[3].x, todos[3].y) }, 1100)
+    }, { threshold: .5 })
+    seen.observe(phone)
+  }
+
+  const copy = document.getElementById('copy')
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById('brew').textContent); copy.textContent = '已复制' } catch { getSelection().selectAllChildren(document.getElementById('brew')); copy.textContent = '按 ⌘C' }
+    setTimeout(() => { copy.textContent = '复制' }, 2000)
+  })
+})()
+</script>
+</body>
+</html>

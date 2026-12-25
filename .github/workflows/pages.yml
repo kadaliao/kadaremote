@@ -1,0 +1,36 @@
+# 把 site/ 发布到 GitHub Pages。图片和 README 共用 docs/images。推到 main 就会重新发布，也可以手动运行。
+name: 网站
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/images/**", "docs/icon.png", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - run: |
+          rsync -a site/ _site/
+          rsync -a docs/images/ _site/images/
+          cp docs/icon.png _site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v5
