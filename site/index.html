@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KadaRemote：在手机上也好用的 Mac 远程桌面</title>
-<meta name="description" content="原生的远程桌面。用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，全程端到端加密，不用注册账号。免费开源。">
+<meta name="description" content="原生的远程桌面。用 iPhone、iPad、Android 手机和平板，或者另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，全程端到端加密，不用注册账号。免费开源。">
 <link rel="canonical" href="https://kadaliao.github.io/kadaremote/">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -12,7 +12,7 @@
 <meta name="theme-color" content="#0d1736" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:title" content="KadaRemote：在手机上也好用的 Mac 远程桌面">
-<meta property="og:description" content="用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。">
+<meta property="og:description" content="用 iPhone、iPad、Android 手机和平板，或者另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。">
 <meta property="og:url" content="https://kadaliao.github.io/kadaremote/">
 <meta property="og:image" content="https://kadaliao.github.io/kadaremote/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
@@ -153,9 +153,9 @@ footer a { color: inherit; }
   <div class="intro">
     <h1><span>在手机上点哪里，</span><span>Mac 就按哪里。</span></h1>
     <div>
-      <p>KadaRemote 是原生的远程桌面。用 iPhone、iPad 或另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。</p>
+      <p>KadaRemote 是原生的远程桌面。用 iPhone、iPad、Android 手机和平板，或者另一台 Mac 控制你的 Mac，走 Tailscale 或局域网，不用注册账号。</p>
       <div class="get"><a class="button" href="https://github.com/kadaliao/kadaremote/releases/latest">下载 Mac 版</a><a href="https://github.com/kadaliao/kadaremote">查看源代码</a></div>
-      <p class="note">免费，需要 macOS 15。iPhone 和 iPad 版还没上架，要用 <a href="https://github.com/kadaliao/kadaremote#构建">Xcode 自己装</a>。</p>
+      <p class="note">免费，需要 macOS 15。iPhone 和 iPad 版还没上架，Android 版（Android 10 起）还没有现成的安装包，都要<a href="https://github.com/kadaliao/kadaremote#构建">自己构建</a>。</p>
     </div>
   </div>
 
@@ -262,6 +262,7 @@ footer a { color: inherit; }
     <h2>目前的状态</h2>
     <ul>
       <li>还在早期。真 iPhone 经局域网和 Tailscale 直连已经用起来了。</li>
+      <li>Android 版是新写的，照着 iPhone 版的功能做，目前只在模拟器里试过，还没有在真手机上用过。</li>
       <li>笔记本自带屏幕上的虚拟屏幕和隐私屏、经 Tailscale 中转、从手机发送文件，这些还没有充分验证。</li>
       <li>电脑重启后要先在本机登录一次，才能再远程连上。</li>
       <li>遇到问题请提 <a href="https://github.com/kadaliao/kadaremote/issues">issue</a>。</li>
@@ -271,7 +272,7 @@ footer a { color: inherit; }
 </main>
 
 <footer class="wrap">
-  <span>页面里的桌面、文件和设备都是演示用的。</span>
+  <span>页面里的桌面、文件和设备都是演示用的，手机截图来自 iPhone 版。</span>
   <a href="https://github.com/kadaliao/kadaremote/releases">更新记录</a><a href="https://github.com/kadaliao/kadaremote/blob/main/docs/design.md">设计说明</a><a href="https://github.com/kadaliao/kadaremote/blob/main/LICENSE">MIT 许可证</a>
 </footer>
 
