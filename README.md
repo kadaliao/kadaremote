@@ -5,7 +5,7 @@
 
 <p align="center"><img src="docs/images/hero.webp" width="880" alt="横着拿和竖着拿的 iPhone，都在操作同一台 Mac 的桌面"></p>
 
-Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone 和 iPad 是控制端。没有自己的账号系统和中转服务器，画面和操作全程端到端加密。
+Mac 装一个 App，既能被控，也能控制别的 Mac；iPhone、iPad 和 Android 手机、平板是控制端。没有自己的账号系统和中转服务器，画面和操作全程端到端加密。
 
 - **真的是触屏**：点哪里就按哪里，滑动推着内容走，滑块和窗口直接拖，点输入框自动弹键盘。没点准时自动落到旁边的按钮上。
 - **横竖都好用**：竖着拿时画面铺满整个手机，左右推着看；横着拿时键盘是半透明的，只占四成高，不挡住大半个画面。
@@ -46,6 +46,8 @@ Mac 控制另一台 Mac 时，对方的桌面就是一个普通窗口：
 **Mac**（macOS 15 起，Apple 芯片和 Intel 都支持）：从 [Releases](https://github.com/kadaliao/kadaremote/releases/latest) 下载 dmg，把 KadaRemote 拖进“应用程序”。也可以用 Homebrew：`brew install --cask kadaliao/tap/kadaremote`。
 
 **iPhone / iPad**（iOS 18 起）：还没有上架，要用 Xcode 自己装，见下面的[构建](#构建)。
+
+**Android**（Android 10 起，手机和平板）：还没有现成的安装包，要自己构建，见下面的[构建](#构建)。
 
 ## 用起来
 
@@ -107,7 +109,13 @@ Mac App 打开后默认允许被控，这些都能在“本机”页改：
 - 笔记本自带屏幕上的虚拟屏幕和隐私屏
 - 网络账户、公司统一管理的 Mac 上，打开终端时的密码核对
 - 经 Tailscale 中转时的体验
-- 从手机发送文件、小窗、远程开机
+- 从 iPhone 发送文件、小窗、远程开机
+
+Android 版是新写的，照着 iPhone 版的功能做，目前只在模拟器里试过，还没有在真手机上用过。这些要等真机验证：
+
+- 解码延迟和声音
+- 各家输入法的中文组字，外接键盘和触控板
+- 隐私屏、虚拟屏幕、远程开机
 
 有些 App 不提供控件信息（例如微信和一部分 Electron 应用），在里面点哪算哪，键盘可能不会自动弹出，可以从悬浮球里打开。
 
@@ -123,10 +131,16 @@ Mac App 打开后默认允许被控，这些都能在“本机”页改：
 | `make mac` | Mac App，在 `build/KadaRemote.app` |
 | `make test` | 单元测试 |
 | `make ui-test SIM=<UDID>` | 在模拟器里走一遍配对、桌面、手势、键盘、旋转和文件 |
+| `make android` | Android 安装包，在 `build/KadaRemote.apk` |
+| `make android-install` | 装到用 USB 连着的 Android 手机 |
+| `make android-test` | Android 版的单元测试，再连一个真的被控端走一遍配对、桌面、终端和文件 |
 | `make host` | 命令行工具 `kadactl` |
 | `make release` | 签名、公证、打包 |
 
 装到自己的手机前，把 `project.yml` 里的 `DEVELOPMENT_TEAM` 和 `PRODUCT_BUNDLE_IDENTIFIER` 换成你自己的。
+
+Android 版需要 JDK 17 以上和 Android SDK（装 Android Studio 就都有），不需要 Xcode。`make android` 默认用本机的调试证书签名，自己装没有问题；
+要分发给别人，在 `Apps/Android/keystore.properties` 里写上 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`，就会改用你的证书。
 
 `make mac` 默认用 Developer ID 证书签名，没有证书就用 `make mac SIGN=-`，代价是每次重新构建后要重新授予系统权限。
 在 Xcode 里直接构建时，会问是否信任 SwiftTerm 的构建插件，它只用来记录版本号。

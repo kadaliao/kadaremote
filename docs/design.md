@@ -1,6 +1,6 @@
 # KadaRemote 设计
 
-原生远程桌面。Mac 是被控端，也能控制别的 Mac；iPhone / iPad 是控制端。
+原生远程桌面。Mac 是被控端，也能控制别的 Mac；iPhone / iPad / Android 是控制端。
 打开就是设备列表，点一下进桌面，手机上不用捏着放大镜找按钮。第一阶段跑在 Tailscale 和局域网上，
 没有账号，没有中转服务器。
 
@@ -19,6 +19,8 @@
 | `Packages/KadaKit/Sources/kadactl` | 命令行：无界面被控端、配对、压测探针 |
 | `Apps/Mac` | Mac App（控制 + 被控 + 菜单栏） |
 | `Apps/iOS` | iPhone / iPad App |
+| `Apps/Android/core` | Android 版的协议、会话、手势判断。纯 Kotlin，不依赖 Android，能在电脑上直接测 |
+| `Apps/Android/app` | Android App：Compose 界面、MediaCodec 解码、输入法和触摸 |
 
 ## 传输
 
@@ -36,7 +38,7 @@
 
 ## 安全
 
-- 每台设备一对 Ed25519 密钥。iOS 存钥匙串，Mac 存 `~/Library/Application Support/KadaRemote/identity.key`（权限 0600，和 SSH 私钥一样）。
+- 每台设备一对 Ed25519 密钥。iOS 存钥匙串，Android 用 Keystore 里的 AES 密钥加密后存在 App 自己的目录，Mac 存 `~/Library/Application Support/KadaRemote/identity.key`（权限 0600，和 SSH 私钥一样）。
 - 连接用临时 X25519 协商密钥，双方对握手内容签名。TCP 和 UDP 都是 ChaCha20-Poly1305，UDP 有防重放窗口。
 - **配对码** 8 位，10 分钟换一次，错 5 次立刻换。验证时先做 PBKDF2 拉伸，双方互相证明知道配对码，再记住对方公钥。
 - **同一 Tailscale 账号免配对码**：被控端用 `tailscale whois` 确认来源和本机是同一个账号，确认后记住对方公钥。可以在“本机”页关掉。
@@ -77,6 +79,20 @@
 - **隐私屏**（默认关，可以在连接前选）：电脑自己的显示器全黑，只写着正在被远程使用。
   断开时默认先锁定电脑再恢复显示。连接意外断开时先黑着等 60 秒，等不到人回来再锁定。坐在电脑前的人连按三下 Esc 可以结束它，电脑同时锁定。
 
+## Android 控制端
+
+协议、手势规则和文案都和 iOS 版一致，改一边时要一起改另一边。`KadaCore` 是 Swift，在 Android 上用要带整个 Swift 运行时，
+而真正共用的只有几百行协议，所以用 Kotlin 重写，靠测试对着真的被控端跑来保证一致（`scripts/android-host-test.sh`）。
+
+- **桌面画面不在 Compose 里**。画面是一个铺满的 `SurfaceView`，放在 Compose 界面下面。Android 按手指落点分给不同的 View，
+  所以一只手指按住“左键”按钮、另一只移动光标，两边都收得到。缩放、平移只改变换矩阵，不重新布局。
+- **解码**用 MediaCodec 的异步模式，直接输出到 Surface。切到后台时 Surface 会被收走，解码器跟着释放；回来后要一个关键帧重新开始。
+- **输入法**接的是自己写的 `InputConnection`，没有真的输入框。声明成普通文本加“不要联想”，不用密码类型：很多中文输入法遇到密码框会换成纯英文键盘。
+- **进桌面时转成横屏**是临时锁定方向，等用户真的把手机横过来再放开，之后转手机照常跟着转。
+- **系统返回键**先收键盘和面板，都没有时打开控制中心，不会直接断线。全屏时屏幕左右边缘的返回手势整条让给画面，所以从边上开始滑也是在操作电脑。
+- **切到后台**时停止画面和声音，60 秒后断开；回来自动接上。小窗里照常播放。
+- 不能在主线程上碰网络，连 UDP 的 `connect` 都会抛异常。
+
 ## 远程终端
 
 - shell 属于电脑，不属于连接（`TerminalShell`）。手机一锁屏连接就断，所以没人看的时候它照常运行，最近 256 KB 输出留着。
@@ -108,6 +124,6 @@
 
 ## 阶段
 
-1. **本阶段**：Mac 被控；iPhone / iPad / Mac 控制；画面、声音、键鼠触控、剪贴板、文件、多屏、虚拟屏幕、隐私屏、远程终端、快速启动、小窗、自动重连。
+1. **本阶段**：Mac 被控；iPhone / iPad / Android / Mac 控制；画面、声音、键鼠触控、剪贴板、文件、多屏、虚拟屏幕、隐私屏、远程终端、快速启动、小窗、自动重连。
 2. 开机后首次登录前的远程登录（需要特权 LaunchDaemon）、内嵌 Tailscale（手机不用开 VPN）。
 3. Windows 被控端、手柄与按键映射、非 Tailscale 的打洞和中转。
