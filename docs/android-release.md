@@ -40,7 +40,7 @@ p="$(security find-generic-password -s kadaremote-android-keystore -w)"
 4. 跑完 `make release` 后，把 APK 放进去，一起写进校验和：
 
    ```sh
-   v=0.4.2
+   v=0.4.3
    cp build/KadaRemote.apk build/release/KadaRemote-$v.apk
    (cd build/release && shasum -a 256 KadaRemote-$v.apk >> SHA256SUMS)
    ```

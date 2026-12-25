@@ -47,7 +47,7 @@ Mac 控制另一台 Mac 时，对方的桌面就是一个普通窗口：
 
 **iPhone / iPad**（iOS 18 起）：还没有上架，要用 Xcode 自己装，见下面的[构建](#构建)。
 
-**Android**（Android 10 起，手机和平板）：还没有现成的安装包，要自己构建，见下面的[构建](#构建)。
+**Android**（Android 10 起，手机和平板）：测试版。在手机上从 [Releases](https://github.com/kadaliao/kadaremote/releases/latest) 下载 apk，打开就能安装，系统会先问是否允许浏览器安装应用。以后的新版直接覆盖安装，配对过的电脑还在。
 
 ## 用起来
 
@@ -163,4 +163,4 @@ kadactl touch 400 300                           # 看手指点在这里会按到
 
 [MIT](LICENSE)
 
-终端的显示和按键用的是 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)（MIT），许可证见 [docs/third-party.md](docs/third-party.md)。
+终端的显示和按键用的是 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)（MIT），Android 版用的是 [Termux](https://github.com/termux/termux-app) 的终端库（Apache 2.0），许可证见 [docs/third-party.md](docs/third-party.md)。
