@@ -34,9 +34,17 @@ public final class HostService {
         public var since: Date
     }
 
+    /// A device that is connected for this Mac's ports.
+    public struct ActiveMapping: Identifiable, Sendable, Equatable {
+        public let id: ObjectIdentifier
+        public var name: String
+        public var since: Date
+    }
+
     public private(set) var state = State.stopped
     public private(set) var sessions: [ActiveSession] = []
     public private(set) var terminals: [ActiveTerminal] = []
+    public private(set) var mappings: [ActiveMapping] = []
     public private(set) var trusted: [TrustedDevice]
     public private(set) var pairingCode = PairingCode.random()
     public private(set) var pairingCodeExpires = Date.now + codeLifetime
@@ -45,11 +53,17 @@ public final class HostService {
     /// Trusted devices may open a shell, with the login password. It works while the computer
     /// is locked, so this is for the user to turn on.
     public var allowsTerminals = false { didSet { if !allowsTerminals { endTerminals(because: Self.terminalsOff) } } }
+    /// Trusted devices may connect to the ports of this Mac, those only open to itself included.
+    /// Works while it is locked, and some programs do as they are told by whoever connects.
+    public var allowsPorts = false {
+        didSet { if allowsPorts != oldValue { for c in portChannels.values { c.allow(allowsPorts, because: Self.portsOff) } } }
+    }
     public let identity: DeviceIdentity
     public let me: PeerDescription
 
     static let codeLifetime: TimeInterval = 600
     private static let terminalsOff = "这台电脑没有允许终端。请在电脑上打开 KadaRemote，在“本机”页里打开“允许打开终端”。"
+    private static let portsOff = "这台电脑没有允许端口映射。请在电脑上打开 KadaRemote，在“本机”页里打开“允许端口映射”，这里会自动继续。"
     private static let removed = "这台设备已被移除"
     /// An idle shell nobody has come back to for this long is ended.
     var terminalLifetime: TimeInterval = 24 * 3600
@@ -60,6 +74,7 @@ public final class HostService {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var udp: UDPSocket?
     @ObservationIgnored private var connections: [ObjectIdentifier: HostConnection] = [:]
+    @ObservationIgnored private var portChannels: [ObjectIdentifier: PortChannel] = [:]
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private var shells: [String: KeptShell] = [:]
     @ObservationIgnored private let gate = PasswordGate { DryRun.log == nil ? try await PasswordGate.isLoginPassword($0) : $0 == DryRun.password }
@@ -150,6 +165,7 @@ public final class HostService {
         listener?.cancel()
         listener = nil
         for c in connections.values { c.close(reason: "被控端已关闭远程控制") }
+        for c in portChannels.values { c.close() }
         udp?.close()
         udp = nil
         state = .stopped
@@ -184,6 +200,7 @@ public final class HostService {
         store.remove(device.key)
         trusted = store.devices
         for c in connections.values where c.link.peerKey == device.key { c.close(reason: Self.removed) }
+        for c in portChannels.values where c.link.peerKey == device.key { c.close() }
         for s in shells.values where s.memo.owner == device.key { s.terminate(because: Self.removed) }
     }
 
@@ -216,6 +233,9 @@ public final class HostService {
             }
             Task { await channel.run() }
             return
+        case .ports:
+            await servePorts(link)
+            return
         case .control: break
         }
         // The same device again: its old connection is dead even if TCP has not noticed.
@@ -230,6 +250,19 @@ public final class HostService {
         await c.run()
         connections[id] = nil
         sessions.removeAll { $0.id == id }
+    }
+
+    private func servePorts(_ link: ControlLink) async {
+        // It may have been removed while it was connecting.
+        guard store.contains(link.peerKey) else { link.close(); return }
+        for old in portChannels.values where old.link.peerKey == link.peerKey { old.close() }
+        let channel = PortChannel(link: link, own: Int(options.port)), id = ObjectIdentifier(channel)
+        portChannels[id] = channel
+        mappings.append(ActiveMapping(id: id, name: link.peer.name, since: .now))
+        channel.allow(allowsPorts, because: Self.portsOff)
+        await channel.run()
+        portChannels[id] = nil
+        mappings.removeAll { $0.id == id }
     }
 
     private func openTerminal(_ request: TerminalRequest, for link: ControlLink) async throws -> TerminalChannel.Answer {
@@ -329,7 +362,7 @@ public final class HostService {
                  canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
                  canCreateDisplay: DisplayController.shared.canCreateDisplay,
                  peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true, screens: true,
-                 terminal: allowsTerminals)
+                 terminal: allowsTerminals, ports: allowsPorts)
     }
 }
 

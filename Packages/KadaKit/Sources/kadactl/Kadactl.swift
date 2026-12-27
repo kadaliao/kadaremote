@@ -4,13 +4,15 @@ import KadaCore
 import KadaHostKit
 
 let usage = """
-kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--terminal] [--dry-run] [--keep-terminals] [--dir PATH]
-    在前台运行被控端，打印配对码。--terminal 允许打开终端。
+kadactl host [--port N] [--tailnet-only] [--no-account-trust] [--terminal] [--ports] [--dry-run] [--keep-terminals] [--dir PATH]
+    在前台运行被控端，打印配对码。--terminal 允许打开终端，--ports 允许端口映射。
     --dry-run 时终端随它一起结束，除非加上 --keep-terminals。
 kadactl probe ADDRESS [--port N] [--code CODE] [--seconds N] [--loss PERCENT] [--quality saver|standard|high|original]
               [--fit WxH] [--virtual WxH[+]] [--shield] [--lock] [--then main|physical|WxH[+]] [--action NAME] [--fps N] [--shot FILE] [--wiggle] [--rotate] [--dir PATH]
     以控制端身份连接，测量帧率、延迟和丢包恢复。--loss 会随机丢弃收到的包。
     --virtual 的尺寸后面加 + 是扩展屏；--then 在中途换一块屏幕；--shield 打开隐私屏。
+kadactl ports ADDRESS [REMOTE …] [--port N] [--code CODE] [--dir PATH]
+    把那台电脑的端口映射到本机的 localhost，直到按 ⌃C。不写端口就自动映射正在运行的开发服务。
 kadactl touch X Y [X Y …] [--pid N] [--reach POINTS]
     说明手指点在、滑过这些位置时会发生什么，不会真的点。
 kadactl status
@@ -36,12 +38,13 @@ kadactl status
     if let p = option("--port").flatMap(UInt16.init) { options.port = p }
     options.allowLAN = !flag("--tailnet-only")
     options.trustTailnetAccount = !flag("--no-account-trust")
-    let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? DeviceIdentity.supportDirectory, terminals = flag("--terminal"), keeps = flag("--keep-terminals")
+    let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? DeviceIdentity.supportDirectory, terminals = flag("--terminal"), ports = flag("--ports"), keeps = flag("--keep-terminals")
     if flag("--dry-run") { DryRun.log = { print("dry \(Date.now.formatted(.dateTime.minute().second().secondFraction(.fractional(3)))) \($0)") } }
     DryRun.trace = { print("host \(Date.now.formatted(.dateTime.hour().minute().second().secondFraction(.fractional(3)))) \($0)") }
     let host = try HostService(options: options, directory: directory)
     hostService = host
     host.allowsTerminals = terminals
+    host.allowsPorts = ports
     if keeps { host.keepsTerminals = true }
     host.start()
     if case .failed(let why) = host.state { print("启动失败：\(why)"); exit(1) }
@@ -166,6 +169,55 @@ kadactl status
     exit(0)
 }
 
+@MainActor func runPorts(_ address: String) async throws {
+    let port = option("--port").flatMap(UInt16.init) ?? Wire.defaultPort, code = option("--code")
+    let directory = option("--dir").map { URL(fileURLWithPath: $0) } ?? DeviceIdentity.supportDirectory.appending(path: "kadactl")
+    let store = DeviceStore(directory: directory), identity = try DeviceIdentity.loadOrCreate(in: directory)
+    let me = PeerDescription(name: "kadactl", model: Machine.model)
+    let device = store.add(SavedDevice(name: address, addresses: [address], port: port))
+    if device.key == nil || code != nil {
+        let session = RemoteSession(device: device, store: store, identity: identity, me: me, code: code)
+        session.open()
+        while session.link != .connected {
+            if case .needsCode = session.link { print("需要配对码：加上 --code"); exit(2) }
+            if case .failed(let why) = session.link { print("失败：\(why)"); exit(1) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        session.close()
+    }
+    let wanted = arguments.compactMap(Int.init)
+    store.update(device.id) { d in
+        var choices = PortChoices()
+        choices.automatic = wanted.isEmpty
+        for p in wanted { choices.single[p] = true }
+        d.ports = choices
+    }
+    let mapper = PortMapper(deviceID: device.id, store: store, identity: identity, me: me)
+    mapper.start()
+    var shown: [PortMapper.Entry] = [], state = PortMapper.State.off
+    while true {
+        if mapper.state != state {
+            state = mapper.state
+            switch state {
+            case .off, .connecting: print("正在连接")
+            case .open: print("已连接")
+            case .refused(let why): print(why)
+            case .unreachable: print("连不上这台电脑，会继续重试")
+            case .failed(let why): print("失败：\(why)"); exit(1)
+            }
+        }
+        let now = mapper.entries.filter { $0.local != nil }
+        if now != shown {
+            for e in shown where !now.contains(where: { $0.port == e.port && $0.local == e.local }) { print("撤掉 \(e.address ?? "")") }
+            for e in now where !shown.contains(where: { $0.port == e.port && $0.local == e.local }) {
+                print("http://\(e.address ?? "") → \(e.port)  \(e.listening?.program ?? "")  \(e.listening?.folder ?? "")")
+            }
+            shown = now
+        }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+}
+
 /// `1440x900` or, standing beside the others, `1440x900+`.
 func virtualDisplay(_ text: String) -> DisplaySelection? {
     let n = text.filter { $0 != "+" }.split(separator: "x").compactMap { Int($0) }
@@ -208,6 +260,9 @@ struct Main {
         case "probe" where !arguments.isEmpty:
             let address = arguments.removeFirst()
             Task { do { try await runProbe(address) } catch { print(error.localizedDescription); exit(1) } }
+        case "ports" where !arguments.isEmpty:
+            let address = arguments.removeFirst()
+            Task { do { try await runPorts(address) } catch { print(error.localizedDescription); exit(1) } }
         case "status": Task { await runStatus() }
         case "touch":
             let pid = option("--pid").flatMap(pid_t.init), reach = option("--reach").flatMap(Double.init) ?? 16

@@ -23,6 +23,8 @@ final class AppModel {
     /// Computers with an open desktop window, and whether each was opened just to watch.
     var desktops: Set<UUID> = []
     var watching: [UUID: Bool] = [:]
+    /// Ports of other computers on this Mac. They stay mapped without any window.
+    private(set) var mappers: [UUID: PortMapper] = [:]
     #endif
 
     init(directory: URL = .applicationSupportDirectory.appending(path: "KadaRemote", directoryHint: .isDirectory)) throws {
@@ -36,8 +38,19 @@ final class AppModel {
         me = PeerDescription(name: UIDevice.current.name, model: UIDevice.current.model)
         #else
         me = PeerDescription(name: Host.current().localizedName ?? "Mac", model: "Mac")
+        for d in store.devices where d.ports?.wantsAny == true { mapper(for: d.id).start() }
         #endif
     }
+
+    #if os(macOS)
+    @discardableResult
+    func mapper(for id: UUID) -> PortMapper {
+        if let m = mappers[id] { return m }
+        let m = PortMapper(deviceID: id, store: store, identity: identity, me: me)
+        mappers[id] = m
+        return m
+    }
+    #endif
 
     func session(for id: UUID) -> RemoteSession? {
         if let s = sessions[id] { return s }
@@ -56,6 +69,9 @@ final class AppModel {
 
     func remove(_ id: UUID) {
         closeSession(id)
+        #if os(macOS)
+        mappers.removeValue(forKey: id)?.close()
+        #endif
         store.remove(id)
     }
 

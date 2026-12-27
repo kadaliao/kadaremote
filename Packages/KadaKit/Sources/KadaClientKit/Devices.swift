@@ -143,6 +143,26 @@ public struct DevicePreferences: Codable, Sendable, Equatable {
     }
 }
 
+/// Which ports of a computer appear on this device.
+public struct PortChoices: Codable, Sendable, Equatable {
+    /// Those of the programs the user is working on, for as long as they run.
+    public var automatic = false
+    /// Switched on or off one by one, which counts more than `automatic`.
+    public var single: [Int: Bool] = [:]
+
+    public init() {}
+
+    public var wantsAny: Bool { automatic || single.values.contains(true) }
+
+    public func wants(_ port: Int, _ listening: ListeningPort?) -> Bool { single[port] ?? (automatic && listening?.usual == true) }
+
+    /// Forgets the single choice where it makes no difference, so that the port follows `automatic` again.
+    mutating func set(_ port: Int, _ on: Bool, _ listening: ListeningPort?) {
+        single[port] = nil
+        if wants(port, listening) != on { single[port] = on }
+    }
+}
+
 public struct SavedDevice: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID
     /// The host's public key; nil until the first successful connection.
@@ -158,6 +178,8 @@ public struct SavedDevice: Codable, Sendable, Equatable, Identifiable {
     public var macs: [String]
     public var lastConnected: Date?
     public var preferences: DevicePreferences
+    // Optional because devices saved before 0.5 don't have it.
+    public var ports: PortChoices?
 
     public init(id: UUID = UUID(), key: Data? = nil, fingerprint: String? = nil, name: String, model: String = "", os: String = "",
                 addresses: [String], port: UInt16 = Wire.defaultPort, macs: [String] = []) {

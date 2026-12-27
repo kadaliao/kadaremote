@@ -82,6 +82,36 @@ public enum ControlMessage: Codable, Sendable {
     /// Leaving without this keeps the shell running.
     case terminalEnd
     case terminalClosed(TerminalClosed)
+
+    // Port channel. The viewer opens tunnels and numbers them; both sides then move the bytes.
+    /// What programs on the computer listen on. Sent after connecting and whenever it changes.
+    case ports([ListeningPort])
+    /// Not allowed at the moment, and why. `ports` follows once it is.
+    case portsOff(String)
+    case tunnelOpen(id: Int, port: Int)
+    /// The attachment is what the program on this side wrote.
+    case tunnelData(id: Int)
+    /// So many bytes went on to the program on the other side: as many more may be sent.
+    case tunnelTaken(id: Int, count: Int)
+    /// This side has nothing more to say but still listens.
+    case tunnelEnd(id: Int)
+    /// Broken off, or never came about.
+    case tunnelClosed(id: Int)
+}
+
+/// A port on the computer that some program listens on.
+public struct ListeningPort: Codable, Sendable, Equatable, Identifiable {
+    public var port: Int
+    public var program: String
+    /// Where the program was started, which tells two of the same name apart.
+    public var folder: String?
+    /// Likely something the user is working on, not a part of macOS or of an app.
+    public var usual: Bool
+    public var id: Int { port }
+
+    public init(port: Int, program: String, folder: String? = nil, usual: Bool) {
+        self.port = port; self.program = program; self.folder = folder; self.usual = usual
+    }
 }
 
 public struct TerminalRequest: Codable, Sendable, Equatable {
@@ -186,15 +216,17 @@ public struct HostInfo: Codable, Sendable, Equatable {
     public var screens: Bool?
     /// Whether terminals are allowed; missing from hosts before 0.4.
     public var terminal: Bool?
+    /// Whether ports may be mapped; missing from hosts before 0.5.
+    public var ports: Bool?
 
     public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
                 displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
-                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil, terminal: Bool? = nil) {
+                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil, terminal: Bool? = nil, ports: Bool? = nil) {
         self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
         self.addresses = addresses; self.macs = macs; self.displays = displays
         self.canCapture = canCapture; self.canControl = canControl
         self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch; self.screens = screens
-        self.terminal = terminal
+        self.terminal = terminal; self.ports = ports
     }
 }
 

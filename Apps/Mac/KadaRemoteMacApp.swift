@@ -71,7 +71,7 @@ struct KadaRemoteMacApp: App {
         .restorationBehavior(.disabled)
 
         MenuBarExtra {
-            if case .success(let m) = state { MenuBarContent().environment(m.host) }
+            if case .success(let m) = state { MenuBarContent().environment(m.app).environment(m.host) }
         } label: {
             let watched = (try? state.get()).map { !$0.host.service.sessions.isEmpty || !$0.host.service.terminals.isEmpty } ?? false
             Image(systemName: watched ? "inset.filled.rectangle.and.cursorarrow" : "rectangle.and.cursorarrow")
@@ -123,6 +123,7 @@ private struct MenuBarContent: View {
             Button("结束 \(t.name) 的终端") { host.service.end(t) }
         }
         if host.enabled { Text("配对码 \(PairingCode.display(host.service.pairingCode))") }
+        PortsMenu()
         Divider()
         Toggle("允许远程控制这台 Mac", isOn: Binding(get: { host.enabled }, set: { host.enabled = $0 }))
         Button("打开 KadaRemote") {

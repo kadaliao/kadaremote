@@ -29,6 +29,7 @@ struct ThisMacView: View {
             if !host.canRecord || !host.canControl { permissions }
             if !service.sessions.isEmpty { active }
             if !service.terminals.isEmpty { terminals }
+            if host.allowsPorts, !service.mappings.isEmpty { mappings }
             if host.enabled { pairing }
             if !service.trusted.isEmpty { trusted }
             Section("选项") {
@@ -43,6 +44,10 @@ struct ThisMacView: View {
                 Toggle(isOn: $host.allowsTerminals) {
                     Text("允许打开终端")
                     Text("上面列出的设备不进桌面就能在这台 Mac 上运行命令，锁屏时也能用。每次打开都要输入这台 Mac 的登录密码。")
+                }
+                Toggle(isOn: $host.allowsPorts) {
+                    Text("允许端口映射")
+                    Text("上面列出的设备可以在自己的 localhost 上打开这台 Mac 的端口，包括只对本机开放的，例如开发服务和数据库。锁屏时也能用，不用输密码。")
                 }
                 Toggle(isOn: $host.staysAwake) {
                     Text("接通电源时不自动睡眠")
@@ -111,6 +116,18 @@ struct ThisMacView: View {
                 }
             }
         } header: { Text("在这台 Mac 上打开的终端") } footer: { Text("对方离开，或者 KadaRemote 退出、更新，终端里的命令都会继续运行。空闲的终端一天没人回来才会自动结束。") }
+    }
+
+    private var mappings: some View {
+        Section("正在映射这台 Mac 的端口") {
+            ForEach(service.mappings) { m in
+                HStack {
+                    Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.green)
+                    Text(m.name)
+                    Text(m.since, style: .relative).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+        }
     }
 
     private var pairing: some View {

@@ -7,7 +7,7 @@ import Testing
 
 /// A host on this Mac and a viewer that is already paired with it.
 @MainActor
-private final class Pair {
+final class Pair {
     private(set) var host: HostService
     let store: DeviceStore
     let identity: DeviceIdentity
@@ -44,7 +44,7 @@ private final class Pair {
         link.close()
     }
 
-    func terminal(as other: DeviceIdentity? = nil) -> Screen { Screen(RemoteTerminal(deviceID: device.id, store: store, identity: other ?? identity, me: me)) }
+    fileprivate func terminal(as other: DeviceIdentity? = nil) -> Screen { Screen(RemoteTerminal(deviceID: device.id, store: store, identity: other ?? identity, me: me)) }
 
     /// As if the app had gone and was started again later.
     func restart(after pause: Duration = .milliseconds(400), _ prepare: (HostService) -> Void = { _ in }) async throws {

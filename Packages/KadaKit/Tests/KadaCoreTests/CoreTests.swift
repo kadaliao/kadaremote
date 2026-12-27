@@ -347,3 +347,24 @@ actor Counter {
     #expect(KeyMap.usage(macKeyCode: 0x24) == KeyMap.returnKey)
     for c in "abcXYZ019!@{}|~?" { #expect(KeyMap.stroke(for: c).flatMap { KeyMap.macKeyCode(usage: $0.usage) } != nil) }
 }
+
+@Suite struct LocalPorts {
+    @Test func numbersAreEasyToGuess() {
+        #expect(LoopbackListener.candidates(for: 5173).prefix(3) == [5173, 15173, 25173])
+        #expect(LoopbackListener.candidates(for: 80).first == 8080 && LoopbackListener.candidates(for: 443).first == 8443)
+        // Near the end there is only the way down.
+        #expect(LoopbackListener.candidates(for: 60000) == [60000, 50000, 40000, 30000, 20000, 10000])
+        #expect((1...65535).allSatisfy { LoopbackListener.candidates(for: $0).allSatisfy { (1024...65535).contains($0) } })
+    }
+
+    @Test func aPortIsFreeAgainAtOnce() throws {
+        let first = try #require(LoopbackListener.open(like: 38211) { Darwin.close($0) })
+        let second = try #require(LoopbackListener.open(like: first.port) { Darwin.close($0) })
+        #expect(second.port != first.port)
+        first.close()
+        let third = try #require(LoopbackListener.open(like: first.port) { Darwin.close($0) })
+        #expect(third.port == first.port)
+        second.close()
+        third.close()
+    }
+}

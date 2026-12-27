@@ -39,6 +39,7 @@ final class HostModel {
         if let port = UInt16(exactly: d.integer(forKey: "port")), port > 1023 { options.port = port }
         service = try HostService(options: options, directory: directory)
         service.allowsTerminals = d.bool(forKey: "allowTerminal")
+        service.allowsPorts = d.bool(forKey: "allowPorts")
         // For trying it out in a dry run.
         if d.object(forKey: "keepsTerminals") != nil { service.keepsTerminals = d.bool(forKey: "keepsTerminals") }
         enabled = d.bool(forKey: "hosting")
@@ -61,6 +62,11 @@ final class HostModel {
     var allowsTerminals: Bool {
         get { service.allowsTerminals }
         set { UserDefaults.standard.set(newValue, forKey: "allowTerminal"); service.allowsTerminals = newValue }
+    }
+
+    var allowsPorts: Bool {
+        get { service.allowsPorts }
+        set { UserDefaults.standard.set(newValue, forKey: "allowPorts"); service.allowsPorts = newValue }
     }
 
     var trustTailnet: Bool {

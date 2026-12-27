@@ -115,6 +115,7 @@ struct DevicePage: View {
     @Environment(\.openWindow) private var openWindow
     @State private var files: FileTransfers?
     @State private var showsFiles = false
+    @State private var showsPorts = false
     @State private var renaming = false
     @State private var newName = ""
     @State private var waking = false
@@ -144,6 +145,7 @@ struct DevicePage: View {
                     PairingCodeView(name: device.title, attemptsLeft: left, submit: session.submit(code:), cancel: session.cancelCode)
                 }
             }
+            .sheet(isPresented: $showsPorts) { PortsView(mapper: app.mapper(for: id), name: device.title) }
             .sheet(isPresented: $showsFiles) { if let files { MacFilesView(files: files, home: session.info?.home ?? "~") } }
             .alert("重命名", isPresented: $renaming) {
                 TextField(device.name, text: $newName)
@@ -170,6 +172,7 @@ struct DevicePage: View {
                     showsFiles = true
                 }
                 if session.info?.terminal != nil { tile("终端", "terminal") { openWindow(id: "terminal", value: id) } }
+                if session.info?.ports != nil { tile("端口映射", "point.3.connected.trianglepath.dotted", active: app.mappers[id]?.choices.wantsAny == true) { showsPorts = true } }
                 tile("观看模式", "play.rectangle") { enter(viewOnly: true) }
                 tile("跟随窗口大小", "arrow.up.left.and.arrow.down.right.rectangle", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }
             }
