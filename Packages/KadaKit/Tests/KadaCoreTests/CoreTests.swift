@@ -291,6 +291,55 @@ actor Counter {
         #expect((2_500...7_500).contains(both.average), "\(both)")
     }
 
+    @Test func startsLowOnARelayAndCatchesUpOnADirectPath() {
+        var rc = RateController(maxKbps: 25_000, relayed: true)
+        #expect(rc.kbps == 3_000 && !rc.isTight(now: 0))
+        rc.pathChanged(relayed: false)
+        #expect(rc.kbps == 15_000 && !rc.isTight(now: 0))
+        rc.pathChanged(relayed: true)
+        #expect(rc.kbps == 3_000)
+        #expect(RateController(maxKbps: 2_000, relayed: true).kbps == 2_000)
+    }
+
+    /// Climbing back to where it went wrong would lose pictures every few seconds.
+    @Test func remembersWhereAPathWasFull() {
+        var rc = RateController(maxKbps: 25_000, relayed: true), now: UInt64 = 1_000_000, cuts = 0
+        for _ in 0..<600 {
+            now += 100_000
+            var f = Feedback(); f.rtt = 30; f.receivedKbps = UInt32(min(4_600, rc.kbps))
+            f.lossPermille = UInt16(max(0, 1 - 4_600 / rc.kbps) * 1000)
+            let before = rc.kbps
+            rc.update(f, now: now)
+            if rc.kbps < before { cuts += 1 }
+        }
+        #expect(cuts <= 6 && rc.kbps > 3_500, "\(cuts) \(rc.kbps)")
+    }
+
+    /// A path that carried 4 Mbps starts to lose a sixth of everything, now and then a bit less.
+    @Test func bouncingLossDoesNotEatUpTheRate() {
+        var rc = RateController(maxKbps: 25_000, relayed: true), now: UInt64 = 1_000_000, lowest = Double.infinity
+        for i in 0..<300 {
+            now += 100_000
+            var f = Feedback(); f.rtt = 30
+            f.lossPermille = i < 100 ? 0 : i / 15 % 2 == 0 ? 170 : 60
+            f.receivedKbps = UInt32(min(4_000, rc.kbps) * (1 - Double(f.lossPermille) / 1000))
+            rc.update(f, now: now)
+            lowest = min(lowest, rc.kbps)
+        }
+        #expect(lowest > 1_800, "\(lowest)")
+    }
+
+    /// Held back for a moment every second, on a path with room to spare.
+    @Test func aHiccupIsNoQueue() {
+        var rc = RateController(maxKbps: 20_000, relayed: true), now: UInt64 = 1_000_000
+        for i in 0..<300 {
+            now += 100_000
+            var f = Feedback(); f.rtt = 30; f.receivedKbps = 2_000; f.queueDelay = i % 10 < 2 ? 90 : 3
+            rc.update(f, now: now)
+        }
+        #expect(rc.kbps > 15_000, "\(rc.kbps)")
+    }
+
     @Test func meterSeesLossAndDelay() {
         var m = ReceiveMeter()
         let p = PacketizedFrame(id: 1, data: Data(count: 100), flags: [], captureTime: 0, redundancy: 0, now: 0).packets[0]

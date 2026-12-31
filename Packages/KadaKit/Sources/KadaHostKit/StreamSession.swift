@@ -20,7 +20,7 @@ public struct StreamStats: Sendable, Equatable {
 /// The media half of one viewer's session. All state lives on `queue`.
 final class StreamSession: @unchecked Sendable {
     let id: UInt32
-    private let queue = DispatchQueue(label: "kada.stream", qos: .userInteractive)
+    let queue = DispatchQueue(label: "kada.stream", qos: .userInteractive)
     private let inputQueue = DispatchQueue(label: "kada.input", qos: .userInteractive)
     private let cipher: DatagramCipher
     private let socket: UDPSocket
@@ -56,13 +56,26 @@ final class StreamSession: @unchecked Sendable {
     private var wantKeyframe = true
     private var wantRecovery = false
     private var lastRecovery: UInt64 = 0
-    private var history: [PacketizedFrame] = []
+    /// Recent frames, numbered without gaps, and when their packets left for the first time.
+    private var history: [(frame: PacketizedFrame, waiting: Int, began: UInt64, left: UInt64)] = []
     private var lastNackSend: [UInt64: UInt64] = [:]
     private var tokens: [UInt32: NSNumber] = [:]
     private var acknowledged: [NSNumber] = []
     private var hasReference = false
-    private var outbox: [Data] = []
+    private var outbox: [(frame: UInt32, packet: Data, again: Bool)] = []
     private var outboxHead = 0
+    /// Packets that may leave now; grows with time.
+    private var sendCredit = 0.0
+    /// Packets that may be sent again now; grows with time.
+    private var resendCredit = 0.0
+    private var creditedAt: UInt64 = 0
+    /// Recent bitrate of packets sent again.
+    private var resendKbps = 0.0
+    private var resentBytes = 0
+    /// The last frame that decodes whatever was lost before it.
+    private var lastEntry: UInt32 = 0
+    /// When a frame that takes long to send was last on its way.
+    private var lastSlowSend: UInt64 = 0
     private var rtt: UInt64 = 50_000
 
     private var input = InputReceiver()
@@ -76,14 +89,14 @@ final class StreamSession: @unchecked Sendable {
     private var statsSince = MonoClock.micros()
     private var stats = StreamStats()
 
-    init(id: UInt32, keys: SessionKeys, socket: UDPSocket, display: CGDirectDisplayID, settings: StreamSettings) {
+    init(id: UInt32, keys: SessionKeys, socket: UDPSocket, display: CGDirectDisplayID, settings: StreamSettings, relayed: Bool = false) {
         self.id = id
         self.socket = socket
         self.display = display
         self.settings = settings
         cipher = DatagramCipher(connectionID: id, sendKey: keys.mediaH2C, receiveKey: keys.mediaC2H)
         capture = ScreenCapture(queue: queue)
-        rate = RateController(maxKbps: settings.maxKbps)
+        rate = RateController(maxKbps: settings.maxKbps, relayed: relayed)
         injector.bounds = CGDisplayBounds(display)
     }
 
@@ -93,6 +106,11 @@ final class StreamSession: @unchecked Sendable {
         capture.onStop = { [weak self] _ in self?.restartCapture() }
         capture.wanted = display
         try await capturing.run { [self] in try await capture.start(display: display, settings: settings) }
+        begin()
+    }
+
+    /// Sends whatever reaches `captured`. Tests feed that themselves instead of capturing a screen.
+    func begin() {
         queue.async { [self] in
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(2))
@@ -123,6 +141,9 @@ final class StreamSession: @unchecked Sendable {
         try await capturing.run { [self] in try await capture.update(display: display, settings: new) }
     }
 
+    /// Tailscale found a direct way or lost it.
+    func pathChanged(relayed: Bool) { queue.async { [self] in rate.pathChanged(relayed: relayed) } }
+
     /// Reads again which windows to leave out.
     func refilter() async throws { try await update(settings: queue.sync { settings }) }
 
@@ -148,7 +169,8 @@ final class StreamSession: @unchecked Sendable {
 
     // MARK: Capture and encoding
 
-    private func captured(_ pixels: CVPixelBuffer, _ time: UInt64) {
+    /// On `queue`.
+    func captured(_ pixels: CVPixelBuffer, _ time: UInt64) {
         latest = (pixels, time)
         dirty = true
         refinements = 0
@@ -166,7 +188,7 @@ final class StreamSession: @unchecked Sendable {
     private func encode(_ pixels: CVPixelBuffer, _ time: UInt64) {
         let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
         if encoder?.size != size {
-            do { encoder = try VideoEncoder(size: size, fps: settings.fps, kbps: Int(rate.kbps)) } catch {
+            do { encoder = try VideoEncoder(size: size, fps: settings.fps, kbps: encoderKbps) } catch {
                 onFailure?(error.localizedDescription)
                 return
             }
@@ -176,7 +198,7 @@ final class StreamSession: @unchecked Sendable {
             hasReference = false
         }
         guard let encoder else { return }
-        encoder.setBitrate(Int(rate.kbps))
+        encoder.setBitrate(encoderKbps)
         let key = wantKeyframe || (wantRecovery && !(encoder.lowLatency && hasReference)), recovery = wantRecovery && !key
         if key || recovery { lastRecovery = MonoClock.micros() }
         if key { stats.keyframes += 1 } else if recovery { stats.recoveries += 1 }
@@ -186,28 +208,45 @@ final class StreamSession: @unchecked Sendable {
         lastEncode = MonoClock.micros()
         let acks = acknowledged
         acknowledged = []
-        encoder.encode(pixels, time: lastEncode, keyframe: key, recovery: recovery, acknowledged: acks) { [weak self] frame in
+        encoder.encode(pixels, time: lastEncode, keyframe: key, recovery: recovery, acknowledged: acks) { [weak self] result in
             guard let self else { return }
-            queue.async { self.encoded(frame, captured: time) }
+            queue.async {
+                self.encoding -= 1
+                guard !self.stopped else { return }
+                switch result {
+                case .frame(let frame): self.encoded(frame, captured: time)
+                case .dropped: self.dropped(keyframe: key, recovery: recovery, acknowledged: acks)
+                case .failed: self.wantKeyframe = true
+                }
+            }
         }
     }
 
-    private func encoded(_ frame: EncodedFrame?, captured: UInt64) {
-        encoding -= 1
-        guard !stopped else { return }
-        guard let frame else {
-            wantKeyframe = true
-            return
-        }
+    /// The bitrate had no room for this picture. A keyframe in its place would be many
+    /// times larger and cost the next pictures too, so only what was asked for is asked again.
+    private func dropped(keyframe: Bool, recovery: Bool, acknowledged acks: [NSNumber]) {
+        if keyframe { wantKeyframe = true }
+        if recovery { wantRecovery = true }
+        acknowledged.insert(contentsOf: acks, at: 0)
+        // A newer picture goes at once. Otherwise the timer tries this one again.
+        if dirty { encodeIfReady() } else { dirty = true }
+    }
+
+    private func encoded(_ frame: EncodedFrame, captured: UInt64) {
         let now = MonoClock.micros(), id = nextFrame
         nextFrame &+= 1
         if let token = frame.ltrToken { tokens[id] = token }
         let packets = PacketizedFrame(id: id, data: frame.data, flags: frame.flags, captureTime: UInt32(truncatingIfNeeded: captured),
                                       redundancy: rate.redundancy, now: now)
-        history.append(packets)
-        while let first = history.first, history.count > 240 || now &- first.created > 1_500_000 { history.removeFirst() }
+        history.append((packets, packets.packets.count, 0, 0))
+        while let first = history.first, history.count > 240 || now &- first.frame.created > 1_500_000 { history.removeFirst() }
         frames += 1
-        outbox.append(contentsOf: packets.packets)
+        if !frame.flags.isDisjoint(with: [.key, .recovery]) {
+            // Whatever still waits belongs to frames that are no longer needed.
+            clearOutbox()
+            lastEntry = id
+        }
+        for p in packets.packets { outbox.append((id, p, false)) }
         pump()
         encodeIfReady()
     }
@@ -261,6 +300,8 @@ final class StreamSession: @unchecked Sendable {
     private func tick() {
         guard !stopped else { return }
         let now = MonoClock.micros()
+        resendKbps += (Double(resentBytes) * 8 / 20 - resendKbps) * 0.1
+        resentBytes = 0
         guard viewer != nil else { return }
         // Nothing heard for a while: the phone is asleep or offline. Stop spending battery.
         if now &- lastHeard > 8_000_000 { viewer = nil; return }
@@ -309,9 +350,32 @@ final class StreamSession: @unchecked Sendable {
 
     /// Video leaves in small bursts every millisecond at several times the
     /// bitrate: fast enough not to add delay, slow enough not to overflow queues.
-    private var packetsPerMilli: Int { max(16, Int(rate.kbps * 8 / 8 / Double(Wire.maxDatagram))) }
+    /// A path without room to spare drops such bursts, so there it leaves evenly.
+    private var packetsPerMilli: Double {
+        let perMilli = 1 / 8 / Double(Wire.maxDatagram)
+        return rate.isTight(now: MonoClock.micros()) ? rate.pathKbps * perMilli * 1.1 : max(16, rate.kbps * perMilli * 8)
+    }
 
-    private var backlogMicros: UInt64 { UInt64((outbox.count - outboxHead) * 1000 / packetsPerMilli) }
+    private var backlogMicros: UInt64 { UInt64(max(0, Double(outbox.count - outboxHead) - sendCredit) * 1000 / packetsPerMilli) }
+
+    /// Repairs share a tight path with the picture, so the picture makes room for them.
+    private var encoderKbps: Int {
+        guard rate.isTight(now: MonoClock.micros()) else { return Int(rate.kbps) }
+        return Int((rate.kbps - min(resendKbps, rate.kbps / 2)) / (1 + rate.redundancy))
+    }
+
+    private func addCredit(_ now: UInt64) {
+        let millis = min(1000, Double(now &- creditedAt) / 1000), pace = packetsPerMilli
+        creditedAt = now
+        let tight = rate.isTight(now: now)
+        // Even a tight path takes a burst after a pause. That is what a new page needs.
+        sendCredit = min(tight ? 100 : max(16, pace), sendCredit + millis * pace)
+        // Without a limit, a viewer that asks for everything it lost on a full path keeps it full.
+        let share = rate.kbps / 8 / Double(Wire.maxDatagram) * (tight ? 0.5 : 2)
+        resendCredit = min(share * 250, resendCredit + millis * share)
+    }
+
+    private func clearOutbox() { outbox.removeAll(keepingCapacity: true); outboxHead = 0 }
 
     private func pump() {
         guard !pacing else { return }
@@ -334,13 +398,38 @@ final class StreamSession: @unchecked Sendable {
         timer.activate()
     }
 
+    private func historyIndex(_ frame: UInt32) -> Int? {
+        guard let first = history.first else { return nil }
+        let i = Int(seqDiff(frame, first.frame.id))
+        return history.indices.contains(i) ? i : nil
+    }
+
+    /// A viewer asks for packets it has not seen for a while. On a tight path they may not have left yet.
+    private func isOnItsWay(_ i: Int, _ now: UInt64) -> Bool {
+        let f = history[i]
+        return f.waiting > 0 || f.left &- f.began > 20_000 && now &- f.left < rtt
+    }
+
     private func burst() {
-        let end = min(outbox.count, outboxHead + packetsPerMilli), now = MonoClock.micros()
-        while outboxHead < end {
-            send(.video, PacketizedFrame.stamp(outbox[outboxHead], micros: now))
+        let now = MonoClock.micros()
+        addCredit(now)
+        var left = max(16, Int(packetsPerMilli))
+        while outboxHead < outbox.count, sendCredit >= 1, left > 0 {
+            sendCredit -= 1
+            left -= 1
+            let (frame, packet, again) = outbox[outboxHead]
+            // The answer to a request for recovery counts from when it has left.
+            if frame == lastEntry { lastRecovery = now }
+            if !again, let i = historyIndex(frame) {
+                if history[i].began == 0 { history[i].began = now }
+                history[i].waiting -= 1
+                history[i].left = now
+                if now &- history[i].began > 50_000 { lastSlowSend = now }
+            }
+            send(.video, PacketizedFrame.stamp(packet, micros: now))
             outboxHead += 1
         }
-        if outboxHead >= outbox.count { outbox.removeAll(keepingCapacity: true); outboxHead = 0 }
+        if outboxHead >= outbox.count { clearOutbox() }
     }
 
     private func send(_ type: DatagramType, _ payload: Data) {
@@ -427,17 +516,22 @@ final class StreamSession: @unchecked Sendable {
                 hasReference = true
             }
             if tokens.count > 64 { tokens = tokens.filter { seqDiff(nextFrame, $0.key) < 300 } }
-            // The answer to an earlier request may still be on its way.
-            guard f.need != .none, now &- lastRecovery > max(150_000, rtt * 3 / 2) else { return }
+            // The answer to an earlier request may still be on its way, or a large frame it takes for lost.
+            guard f.need != .none, now &- max(lastRecovery, lastSlowSend) > max(150_000, rtt * 3 / 2) else { return }
             if f.need == .keyframe { wantKeyframe = true } else { wantRecovery = true }
         case .nack:
-            for n in try Nack.decode(payload) {
-                guard let frame = history.first(where: { $0.id == n.frame }) else { continue }
+            addCredit(now)
+            for n in try Nack.decode(payload) where resendCredit >= 1 {
+                // The viewer goes on from the newest entry and skips what came before.
+                guard seqDiff(n.frame, lastEntry) >= 0, let i = historyIndex(n.frame), !isOnItsWay(i, now) else { continue }
                 let key = UInt64(n.frame) << 16 | UInt64(n.block) << 8 | UInt64(n.index)
                 if let last = lastNackSend[key], now &- last < rtt { continue }
                 lastNackSend[key] = now
                 // Ahead of newer frames: those are useless until this one is whole.
-                outbox.insert(contentsOf: frame.packets(for: n), at: outboxHead)
+                let again = history[i].frame.packets(for: n).prefix(Int(resendCredit))
+                resendCredit -= Double(again.count)
+                resentBytes += again.reduce(0) { $0 + $1.count }
+                outbox.insert(contentsOf: again.map { (n.frame, $0, true) }, at: outboxHead)
             }
             pump()
         default: break

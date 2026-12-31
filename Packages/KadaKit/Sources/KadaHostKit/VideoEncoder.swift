@@ -10,6 +10,13 @@ struct EncodedFrame: @unchecked Sendable {
     var ltrToken: NSNumber?
 }
 
+enum EncodeResult: Sendable {
+    case frame(EncodedFrame)
+    /// Left out by the rate control to stay within the bitrate. Later frames do not depend on it.
+    case dropped
+    case failed
+}
+
 /// Hardware HEVC without reordering or periodic keyframes.
 final class VideoEncoder {
     let size: CGSize
@@ -65,7 +72,7 @@ final class VideoEncoder {
     }
 
     func encode(_ pixels: CVPixelBuffer, time: UInt64, keyframe: Bool, recovery: Bool, acknowledged: [NSNumber],
-                done: @escaping @Sendable (EncodedFrame?) -> Void) {
+                done: @escaping @Sendable (EncodeResult) -> Void) {
         var options: [CFString: Any] = [:]
         if keyframe { options[kVTEncodeFrameOptionKey_ForceKeyFrame] = true }
         if recovery, lowLatency, !keyframe { options[kVTEncodeFrameOptionKey_ForceLTRRefresh] = true }
@@ -74,10 +81,11 @@ final class VideoEncoder {
             session, imageBuffer: pixels, presentationTimeStamp: CMTime(value: Int64(time), timescale: 1_000_000), duration: .invalid,
             frameProperties: options as CFDictionary, infoFlagsOut: nil
         ) { status, _, sample in
-            guard status == noErr, let sample else { return done(nil) }
-            done(Self.package(sample, recovery: recovery))
+            guard status == noErr else { return done(.failed) }
+            guard let sample else { return done(.dropped) }
+            done(Self.package(sample, recovery: recovery).map { .frame($0) } ?? .failed)
         }
-        if status != noErr { done(nil) }
+        if status != noErr { done(.failed) }
     }
 
     /// Keyframes carry the parameter sets in front: count, then length and bytes of each.

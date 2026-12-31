@@ -342,10 +342,10 @@ public final class HostService {
 
     func sessionStopped(_ c: HostConnection) { sessions.removeAll { $0.id == ObjectIdentifier(c) } }
 
-    func makeStream(keys: SessionKeys, display: CGDirectDisplayID, settings: StreamSettings) throws -> StreamSession {
+    func makeStream(keys: SessionKeys, display: CGDirectDisplayID, settings: StreamSettings, relayed: Bool) throws -> StreamSession {
         guard let udp else { throw HostError("被控端没有在运行") }
         let id = UInt32.random(in: 1...UInt32.max)
-        let session = StreamSession(id: id, keys: keys, socket: udp, display: display, settings: settings)
+        let session = StreamSession(id: id, keys: keys, socket: udp, display: display, settings: settings, relayed: relayed)
         routes[id] = session
         return session
     }
@@ -449,6 +449,7 @@ final class HostConnection {
     private let inputSource = InputSourceGuard()
     private var lockWatch: Task<Void, Never>?
     private var routeWatch: Task<Void, Never>?
+    private var route: Route?
     /// What the viewer asked for last; `shielded` is what is.
     private var privacy: (shield: Bool, lock: Bool) = (false, false)
     private var shielded = false
@@ -536,7 +537,7 @@ final class HostConnection {
             let display = try await opening(request.display)
             PrivacyShield.shared.fit()
             let ready = MonoClock.micros()
-            let stream = try host.makeStream(keys: link.keys, display: display, settings: request.settings)
+            let stream = try host.makeStream(keys: link.keys, display: display, settings: request.settings, relayed: route?.kind == .relay)
             stream.onFailure = { [link] why in link.send(.failed(why)) }
             stream.watchTouch(focus: { [link] on in link.send(.textFocus(on)) }, grab: { [link] in link.send(.slideGrabbed) })
             self.stream = stream
@@ -611,11 +612,16 @@ final class HostConnection {
     /// Tailscale starts most connections through a relay and moves to a direct path when it finds one.
     private func watchRoute() {
         guard let address = link.remoteEndpoint.flatMap(SocketAddress.init(endpoint:)) else { return }
-        routeWatch = Task { [link] in
-            var sent: Route?, checks = 0
+        routeWatch = Task { [link, weak self] in
+            var checks = 0
             while !Task.isCancelled {
                 let now = address.isTailnet ? await TailscaleCLI.status()?.routes[address.ip] : Route(.local)
-                if let now, now != sent { sent = now; link.send(.route(now)); trace("\(link.peer.name) \(now.detail)") }
+                if let now, now != self?.route {
+                    self?.route = now
+                    self?.stream?.pathChanged(relayed: now.kind == .relay)
+                    link.send(.route(now))
+                    trace("\(link.peer.name) \(now.detail)")
+                }
                 guard address.isTailnet else { return }
                 checks += 1
                 try? await Task.sleep(for: .seconds(checks < 10 ? 2 : 6))
