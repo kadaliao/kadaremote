@@ -126,27 +126,15 @@ struct TransferRow: View {
                 .font(.title3).foregroundStyle(transfer.direction == .up ? Color.accentColor : .green)
             VStack(alignment: .leading, spacing: 4) {
                 Text(transfer.name).lineLimit(1).truncationMode(.middle)
-                if transfer.state == .running { ProgressView(value: transfer.fraction).progressViewStyle(.linear) }
-                Text(detail).font(.caption).foregroundStyle(isFailed ? .red : .secondary)
+                if transfer.state == .running { ProgressView(value: transfer.fraction).progressViewStyle(.linear).animation(.linear(duration: 0.25), value: transfer.fraction) }
+                Text(transfer.detail).font(.caption).monospacedDigit().foregroundStyle(transfer.isFailed ? .red : .secondary)
             }
             Spacer(minLength: 0)
-            if isFailed { Button("重试", action: retry).buttonStyle(.borderless) }
+            if transfer.isFailed { Button("重试", action: retry).buttonStyle(.borderless) }
             if transfer.state != .done {
                 Button(action: cancel) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.borderless).accessibilityLabel("取消传输")
             }
-        }
-    }
-
-    private var isFailed: Bool { if case .failed = transfer.state { true } else { false } }
-
-    private var detail: String {
-        let size = ByteCountFormatter.string(fromByteCount: transfer.size, countStyle: .file)
-        switch transfer.state {
-        case .waiting: return "等待中"
-        case .running: return "\(ByteCountFormatter.string(fromByteCount: transfer.moved, countStyle: .file)) / \(size)"
-        case .done: return transfer.direction == .up ? "已放到电脑的“下载”文件夹，\(size)" : "已下载，\(size)"
-        case .failed(let why): return why
         }
     }
 }

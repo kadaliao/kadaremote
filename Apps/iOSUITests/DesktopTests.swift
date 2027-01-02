@@ -10,6 +10,8 @@ final class DesktopTests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         guard environment["KADA_ADDRESS"] != nil else { throw XCTSkip("needs a host, run scripts/ui-test.sh") }
+        // The test before this one may have left it on its side.
+        XCUIDevice.shared.orientation = .portrait
     }
 
     private func shot(_ name: String) {
@@ -338,7 +340,7 @@ final class DesktopTests: XCTestCase {
         files.tap()
         XCTAssert(app.buttons["从电脑下载"].waitForExistence(timeout: 5))
         app.buttons["从电脑下载"].tap()
-        let file = app.buttons.containing(NSPredicate(format: "label CONTAINS 'kada-ui-test'")).firstMatch
+        let file = app.buttons["下载 kada-ui-test.bin"]
         let listed = file.waitForExistence(timeout: 8)
         shot("21-browser")
         XCTAssert(listed, app.debugDescription)
@@ -350,5 +352,104 @@ final class DesktopTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         wait(1)
         shot("23-home")
+    }
+
+    /// Over a slow connection, there is time to see how far everything is.
+    func testProgressAndPreview() throws {
+        app.launch()
+        XCTAssert(app.buttons["add"].waitForExistence(timeout: 20))
+        app.open(URL(string: environment["KADA_SLOW_LINK"]!)!)
+        let files = app.buttons["文件传输"]
+        XCTAssert(files.waitForExistence(timeout: 15))
+        XCTAssert(app.buttons["enter"].wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        files.tap()
+        app.buttons["从电脑下载"].tap()
+        let start = app.buttons["下载 kada-ui-test.bin"]
+        XCTAssert(start.waitForExistence(timeout: 8))
+        wait(2)
+        shot("30-thumbnails")
+
+        // What was tapped shows how far it is, and so does the bar below.
+        start.tap()
+        func says(_ text: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+        XCTAssert(app.buttons["取消下载"].waitForExistence(timeout: 3))
+        XCTAssert(says("正在下载 kada-ui-test.bin").waitForExistence(timeout: 3))
+        XCTAssert(says("还剩").waitForExistence(timeout: 5))
+        shot("31-progress")
+
+        // So do the list of transfers and the page of the computer.
+        says("正在下载").tap()
+        let browse = app.buttons["从电脑下载"]
+        XCTAssert(browse.waitForExistence(timeout: 5))
+        wait(1)
+        shot("32-transfers")
+        app.buttons["完成"].tap()
+        let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '传输中'")).firstMatch
+        XCTAssert(tile.waitForExistence(timeout: 5))
+        shot("33-device")
+
+        // A tap on the ring gives up.
+        tile.tap()
+        XCTAssert(browse.waitForExistence(timeout: 5))
+        browse.tap()
+        XCTAssert(app.buttons["取消下载"].waitForExistence(timeout: 5))
+        app.buttons["取消下载"].tap()
+        XCTAssert(says("正在下载").waitForNonExistence(timeout: 5))
+        XCTAssert(start.waitForExistence(timeout: 5))
+
+        // A picture of the file before anything is downloaded.
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'kada-ui-test.jpg'")).firstMatch.tap()
+        XCTAssert(app.images["预览"].waitForExistence(timeout: 10), app.debugDescription)
+        wait(2)
+        shot("34-preview")
+        app.buttons["下载"].tap()
+        XCTAssert(app.buttons["取消"].waitForExistence(timeout: 3))
+        wait(0.5)
+        shot("35-preview-progress")
+        // It opens by itself once it is here. The first time, the system has to start its viewer.
+        XCTAssert(app.buttons["取消"].waitForNonExistence(timeout: 40))
+        XCTAssert(showsPicture(within: 20), "the downloaded picture is on the screen")
+        shot("36-opened")
+        closePreview(app)
+        XCTAssert(app.buttons["打开"].waitForExistence(timeout: 5), app.debugDescription)
+        shot("37-downloaded")
+        app.buttons["打开"].tap()
+        XCTAssert(showsPicture(within: 8), "it opens again")
+        shot("37-opened-again")
+        closePreview(app)
+        XCTAssert(app.buttons["打开"].waitForExistence(timeout: 5), app.debugDescription)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(app.images["已下载"].waitForExistence(timeout: 5), app.debugDescription)
+        shot("38-row")
+    }
+
+    /// Waits until the middle of the screen is no longer blank in the system's viewer.
+    private func showsPicture(within seconds: Double) -> Bool {
+        let began = Date.now, viewer = XCUIApplication().otherElements["QLPreviewControllerView"].firstMatch
+        guard viewer.waitForExistence(timeout: seconds) else { shot("36-no-viewer"); return false }
+        // Until it has slid in, the page below it shows.
+        wait(0.6)
+        while Date.now.timeIntervalSince(began) < seconds {
+            if let image = XCUIScreen.main.screenshot().image.cgImage, let middle = image.cropping(to: CGRect(x: image.width / 2 - 40, y: image.height / 2 - 40, width: 80, height: 80)) {
+                var pixel = [UInt8](repeating: 0, count: 4)
+                CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?
+                    .draw(middle, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let light = pixel[0..<3].map(Int.init).reduce(0, +)
+                if light > 30, light < 720 { print("picture after \(Date.now.timeIntervalSince(began)) s"); return true }
+            }
+            wait(0.2)
+        }
+        shot("36-blank")
+        return false
+    }
+
+    /// The system hides its buttons once the picture is there; a tap on it brings them back.
+    private func closePreview(_ app: XCUIApplication) {
+        let done = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"]
+        for _ in 0..<4 where !(done.exists && done.isHittable) {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            wait(1.5)
+        }
+        done.tap()
     }
 }

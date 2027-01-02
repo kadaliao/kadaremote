@@ -80,7 +80,7 @@ struct DeviceView: View {
                     }
                     .buttonStyle(.plain).disabled(!ready).accessibilityIdentifier("enter").accessibilityLabel("进入桌面")
                     HStack(spacing: 0) {
-                        action("文件传输", "folder") { showsFiles = true }
+                        FilesTile(files: files) { showsFiles = true }
                         if session.info?.terminal != nil { action("终端", "terminal") { terminal = app.terminal(for: id) } }
                         action("观看模式", "play.rectangle") { enter(session, viewOnly: true) }
                         action("虚拟屏幕", "rectangle.dashed", active: session.preferences.usesVirtual) { session.change { $0.fit = !$0.usesVirtual } }

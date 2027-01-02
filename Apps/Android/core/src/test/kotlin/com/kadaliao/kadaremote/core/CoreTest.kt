@@ -219,6 +219,32 @@ class MessagesTest {
     }
 }
 
+class TransfersTest {
+    @Test fun paceFollowsTheLastSeconds() {
+        val p = Pace()
+        p.mark(0, 100.0)
+        p.mark(500_000, 100.1)
+        // One instant says nothing about speed.
+        assertEquals(0.0, p.rate, 0.0)
+        for (i in 1..40) p.mark(i * 250_000L, 100 + i * 0.25)
+        assertEquals(1_000_000.0, p.rate, 1000.0)
+        // Nothing arrives any more.
+        for (i in 1..20) p.mark(10_000_000, 110 + i * 0.25)
+        assertEquals(0.0, p.rate, 0.0)
+    }
+
+    @Test fun togetherTheyNeverFallBack() {
+        fun down(id: String, size: Long, moved: Long, state: Transfer.State, batch: Int) = Transfer(id, id, false, size, moved, state, remote = "/$id", batch = batch)
+        val early = down("a", 1000, 1000, Transfer.State.Done, 1)
+        val all = listOf(down("c", 100, 50, Transfer.State.Running, 2), down("b", 300, 300, Transfer.State.Done, 2), early)
+        assertEquals(1, all.overall!!.count)
+        assertEquals(350f / 400, all.overall!!.fraction, 0.001f)
+        assertNull(listOf(early).overall)
+        assertEquals(early, all.downloadOf("/a", 1000))
+        assertNull(all.downloadOf("/a", 999))
+    }
+}
+
 class HevcTest {
     private fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     private val sps = hex("420101016000000300b00000030000030078a003c0801107cb8817b916452ffcb9fc4feb016a04040401")

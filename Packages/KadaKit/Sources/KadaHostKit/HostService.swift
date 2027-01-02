@@ -362,7 +362,7 @@ public final class HostService {
                  canCapture: Permissions.screenRecording, canControl: Permissions.accessibility,
                  canCreateDisplay: DisplayController.shared.canCreateDisplay,
                  peers: tailscale?.running == true ? tailscale!.peers : [], home: NSHomeDirectory(), touch: true, screens: true,
-                 terminal: allowsTerminals, ports: allowsPorts)
+                 terminal: allowsTerminals, ports: allowsPorts, previews: true)
     }
 }
 

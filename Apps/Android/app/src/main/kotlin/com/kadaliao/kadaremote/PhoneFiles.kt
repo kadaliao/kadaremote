@@ -41,6 +41,8 @@ class PhoneFiles(private val context: Context) : LocalFiles {
         return target.toString()
     }
 
+    override fun has(kept: String) = try { context.contentResolver.openFileDescriptor(kept.toUri(), "r")?.use { true } == true } catch (_: IOException) { false } catch (_: SecurityException) { false }
+
     class Picked(val source: Uri, val name: String, val size: Long)
 
     companion object {

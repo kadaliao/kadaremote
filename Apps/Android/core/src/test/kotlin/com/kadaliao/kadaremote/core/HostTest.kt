@@ -159,11 +159,24 @@ class HostTest {
         try {
             assertArrayEquals(data, onHost.readBytes())
             files.download(onHost.path, data.size.toLong())
+            files.download(onHost.path, data.size.toLong())
+            assertEquals(2, files.transfers.value.size)
             val down = finished()
+            assertEquals(down, files.transfers.value.downloadOf(onHost.path, data.size.toLong()))
+            assertEquals(null, files.transfers.value.downloadOf(onHost.path, 1))
+            assertEquals(null, files.transfers.value.overall)
+            assertEquals(0.0, down.rate, 0.0)
             assertTrue(!down.isUpload)
             assertEquals(Transfer.State.Done, down.state)
             assertArrayEquals(data, kept.readBytes())
         } finally { onHost.delete() }
+        // Every Mac has these.
+        files.list("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources")
+        val icons = files.listing.first { it?.path?.endsWith("Resources") == true }!!
+        val icon = icons.entries.first { it.name.endsWith(".icns") && it.size > 50_000 }
+        val picture = files.preview(icon, icons.path + "/" + icon.name, 160)
+        assertTrue("a picture of ${icon.name}", picture != null && picture[0] == 0xFF.toByte() && picture[1] == 0xD8.toByte())
+        assertEquals(null, files.preview(icon, "/nowhere/at-all", 160))
         files.download("/nowhere/at-all", 10)
         assertTrue(finished().state is Transfer.State.Failed)
         files.close()

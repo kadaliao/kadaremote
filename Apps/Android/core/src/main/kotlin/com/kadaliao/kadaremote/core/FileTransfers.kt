@@ -1,11 +1,13 @@
 package com.kadaliao.kadaremote.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,13 +22,18 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class Transfer(
     val id: String, val name: String, val isUpload: Boolean, val size: Long, val moved: Long = 0, val state: State = State.Waiting,
+    /** Bytes per second over the last few seconds. */
+    val rate: Double = 0.0,
     /** Where a finished download is, or the source of an upload, as [LocalFiles] knows it. */
     val local: String? = null,
     /** Path on the computer. */
     val remote: String? = null,
+    /** The same for all that were on their way together. */
+    val batch: Int = 0,
 ) {
     sealed interface State {
         data object Waiting : State
@@ -36,6 +43,46 @@ data class Transfer(
     }
 
     val fraction: Float get() = if (size > 0) (moved.toFloat() / size).coerceIn(0f, 1f) else if (state == State.Done) 1f else 0f
+    val isActive: Boolean get() = state == State.Waiting || state == State.Running
+    /** Seconds to go; null while nothing moves. */
+    val remaining: Double? get() = if (rate > 0) (size - moved).coerceAtLeast(0) / rate else null
+}
+
+/** Everything that is on its way, taken together. */
+data class Overall(val count: Int, val fraction: Float, val rate: Double, val remaining: Double?)
+
+val List<Transfer>.overall: Overall? get() {
+    val batch = (firstOrNull { it.isActive } ?: return null).batch
+    // Those of them that are done still count, or it would fall back with every one that arrives.
+    val all = filter { it.isActive || it.state == Transfer.State.Done && it.batch == batch }
+    val size = all.sumOf { it.size }
+    val moved = all.sumOf { it.moved }
+    val rate = all.sumOf { it.rate }
+    return Overall(all.count { it.isActive }, if (size > 0) (moved.toFloat() / size).coerceIn(0f, 1f) else 0f, rate, if (rate > 0) (size - moved).coerceAtLeast(0) / rate else null)
+}
+
+/** The last download of a file on the computer, unless what it brought is outdated. */
+fun List<Transfer>.downloadOf(path: String, size: Long): Transfer? =
+    firstOrNull { !it.isUpload && it.remote == path }?.takeIf { it.state != Transfer.State.Done || it.size == size }
+
+/** How fast something moves, judged by the last few seconds. */
+internal class Pace {
+    private val marks = ArrayDeque<Pair<Double, Long>>()
+
+    /** [at] is in seconds and never goes back. */
+    fun mark(moved: Long, at: Double) {
+        marks.addLast(at to moved)
+        // The last mark outside the span stays: it is where the span begins.
+        while (marks.size > 2 && marks[1].first <= at - SPAN) marks.removeFirst()
+    }
+
+    val rate: Double get() {
+        val (from, before) = marks.firstOrNull() ?: return 0.0
+        val (to, now) = marks.last()
+        return if (to - from >= 0.4) (now - before) / (to - from) else 0.0
+    }
+
+    private companion object { const val SPAN = 4.0 }
 }
 
 /** The files of this device. Calls may block. */
@@ -43,6 +90,8 @@ interface LocalFiles {
     fun open(source: String): InputStream
     /** Moves a finished download to where the user finds it, and says where that is. */
     fun keep(partial: File, name: String): String
+    /** Whether a file that was kept is still there. */
+    fun has(kept: String): Boolean = true
 }
 
 enum class RemoteSort(val title: String) {
@@ -73,6 +122,15 @@ class FileTransfers(
     private val writers = HashMap<String, FileOutputStream>()
     private val senders = HashMap<String, Job>()
 
+    /** What has arrived or left so far. Shown a few times a second, not for every piece. */
+    private class Count(@Volatile var moved: Long) { val pace = Pace() }
+    private val counts = ConcurrentHashMap<String, Count>()
+    private var ticker: Job? = null
+    private val asked = HashMap<String, CompletableDeferred<ByteArray?>>()
+    /** Pictures of files that were shown before, the latest last. Empty ones are of files that have none. */
+    private val pictures = LinkedHashMap<String, ByteArray>(16, 0.75f, true)
+    private var picturesSize = 0
+
     private suspend fun connection(): ControlLink {
         link?.let { return it }
         opening?.let { return it.await() }
@@ -98,11 +156,11 @@ class FileTransfers(
         if (link !== gone) return
         link = null
         _loading.value = false
-        _transfers.update { all ->
-            all.map { if (it.state == Transfer.State.Running || it.state == Transfer.State.Waiting) it.copy(state = Transfer.State.Failed("连接断开")) else it }
-        }
+        for (t in transfers.value) if (t.isActive) fail(t.id, "连接断开")
         writers.values.forEach { it.close() }
         writers.clear()
+        asked.values.forEach { it.complete(null) }
+        asked.clear()
     }
 
     fun close() {
@@ -124,19 +182,49 @@ class FileTransfers(
         }
     }
 
+    /** Whether the computer makes pictures of its files. Null while it isn't connected. */
+    val canPreview: Boolean? get() = session.info.value?.let { it.previews == true }
+
+    /** A picture of what is in a file, or null if there is none. [side] is its longest side in pixels. */
+    // Whoever asks may go away any time, and must not take the connection along that is just being made.
+    suspend fun preview(entry: DirectoryListing.Entry, path: String, side: Int): ByteArray? = scope.async { load(entry, path, side) }.await()
+
+    private suspend fun load(entry: DirectoryListing.Entry, path: String, side: Int): ByteArray? {
+        val key = "$side ${entry.size} ${entry.modified} $path"
+        pictures[key]?.let { known -> return known.takeIf { it.isNotEmpty() } }
+        if (canPreview != true) return null
+        val link = try { connection() } catch (e: CancellationException) { throw e } catch (_: Exception) { return null }
+        if (this.link !== link) return null
+        val answer = asked.getOrPut("$side $path") { link.send(ControlMessage.RequestPreview(path, side)); CompletableDeferred() }
+        val data = answer.await() ?: return null
+        if (pictures.put(key, data) == null) picturesSize += data.size
+        while (picturesSize > 24 shl 20) pictures.entries.iterator().let { picturesSize -= it.next().value.size; it.remove() }
+        return data.takeIf { it.isNotEmpty() }
+    }
+
     // MARK: Transfers
+
+    /** Whether the user still has what a finished download brought. One that is gone counts as never downloaded. */
+    suspend fun stillHas(t: Transfer): Boolean {
+        val there = withContext(Dispatchers.IO) { t.local?.let(files::has) == true }
+        if (!there) _transfers.update { all -> all.filter { it.id != t.id } }
+        return there
+    }
 
     /** Copies a local file into the computer's Downloads folder. [size] has to be exact. */
     fun upload(source: String, name: String, size: Long) = begin(Transfer(newID(), name, true, size, local = source))
 
-    fun download(path: String, size: Long) = begin(Transfer(newID(), path.substringAfterLast('/'), false, size, remote = path))
+    fun download(path: String, size: Long) = if (transfers.value.any { !it.isUpload && it.remote == path && it.isActive }) Unit else begin(Transfer(newID(), path.substringAfterLast('/'), false, size, remote = path))
 
     private fun newID() = UUID.randomUUID().toString().uppercase()
 
     private fun begin(t: Transfer) {
-        _transfers.update { listOf(t) + it }
+        _transfers.update { listOf(t.copy(batch = batch(it))) + it }
         start(t)
     }
+
+    /** Which batch one that starts now belongs to. */
+    private fun batch(all: List<Transfer>) = all.firstOrNull { it.isActive }?.batch ?: ((all.maxOfOrNull { it.batch } ?: 0) + 1)
 
     private fun start(t: Transfer) {
         scope.launch {
@@ -150,7 +238,8 @@ class FileTransfers(
     /** Picks up where the failed attempt stopped. */
     fun retry(id: String) {
         val t = find(id) ?: return
-        change(id) { it.copy(state = Transfer.State.Waiting) }
+        val batch = batch(transfers.value)
+        change(id) { it.copy(state = Transfer.State.Waiting, batch = batch) }
         start(t)
     }
 
@@ -158,6 +247,7 @@ class FileTransfers(
         senders.remove(id)?.cancel()
         link?.send(ControlMessage.FileFailed(id, "cancelled"))
         writers.remove(id)?.close()
+        counts.remove(id)
         partial(id).delete()
         _transfers.update { all -> all.filter { it.id != id } }
     }
@@ -166,7 +256,35 @@ class FileTransfers(
 
     private fun find(id: String) = transfers.value.firstOrNull { it.id == id }
     private fun change(id: String, edit: (Transfer) -> Transfer) = _transfers.update { all -> all.map { if (it.id == id) edit(it) else it } }
-    private fun fail(id: String, why: String?) = change(id) { it.copy(state = Transfer.State.Failed(why ?: "传输失败")) }
+    /** The first reason counts: after a lost connection, every writer and reader fails as well. */
+    private fun fail(id: String, why: String?) {
+        val count = counts.remove(id)
+        change(id) { if (it.isActive) it.copy(moved = count?.moved ?: it.moved, rate = 0.0, state = Transfer.State.Failed(why ?: "传输失败")) else it }
+    }
+
+    private fun run(id: String, from: Long) {
+        counts[id] = Count(from).also { it.pace.mark(from, now()) }
+        change(id) { it.copy(moved = from, rate = 0.0, state = Transfer.State.Running) }
+        if (ticker?.isActive == true) return
+        // Also runs while nothing arrives, so that a standstill shows.
+        ticker = scope.launch {
+            while (counts.isNotEmpty()) {
+                for ((key, count) in counts) {
+                    count.pace.mark(count.moved, now())
+                    change(key) { if (it.isActive) it.copy(moved = count.moved, rate = count.pace.rate) else it }
+                }
+                delay(250)
+            }
+            ticker = null
+        }
+    }
+
+    private fun finish(id: String, edit: (Transfer) -> Transfer) {
+        counts.remove(id)
+        change(id) { edit(it.copy(moved = it.size, rate = 0.0, state = Transfer.State.Done)) }
+    }
+
+    private fun now() = System.nanoTime() / 1e9
     private fun partial(id: String) = File(temporary, "$id.kadapart")
 
     private suspend fun handle(message: ControlMessage, attachment: ByteArray) {
@@ -182,14 +300,15 @@ class FileTransfers(
                 try {
                     val done = partial(id).length()
                     writers[id] = FileOutputStream(partial(id), true)
-                    change(id) { it.copy(size = message.offer.size, moved = done, state = Transfer.State.Running) }
+                    change(id) { it.copy(size = message.offer.size) }
+                    run(id, done)
                 } catch (e: IOException) { fail(id, e.message) }
             }
             is ControlMessage.FileChunk -> {
                 val writer = writers[message.id] ?: return
                 try {
                     withContext(Dispatchers.IO) { writer.write(attachment) }
-                    change(message.id) { it.copy(moved = it.moved + attachment.size) }
+                    counts[message.id]?.let { it.moved += attachment.size }
                 } catch (e: IOException) {
                     writers.remove(message.id)?.close()
                     link?.send(ControlMessage.FileFailed(message.id, "cancelled"))
@@ -197,7 +316,8 @@ class FileTransfers(
                 }
             }
             is ControlMessage.FileEnd -> finishDownload(message.id)
-            is ControlMessage.FileDone -> change(message.id) { it.copy(state = Transfer.State.Done, moved = it.size, remote = message.path) }
+            is ControlMessage.FileDone -> finish(message.id) { it.copy(remote = message.path) }
+            is ControlMessage.Preview -> asked.remove("${message.side} ${message.path}")?.complete(attachment)
             is ControlMessage.FileFailed -> {
                 senders.remove(message.id)?.cancel()
                 writers.remove(message.id)?.close()
@@ -216,14 +336,14 @@ class FileTransfers(
                 if (partial(id).length() != t.size) throw IOException("文件不完整")
                 files.keep(partial(id), t.name)
             }
-            change(id) { it.copy(local = local, moved = it.size, state = Transfer.State.Done) }
+            finish(id) { it.copy(local = local) }
         } catch (e: IOException) { fail(id, e.message) }
     }
 
     private fun send(id: String, offset: Long) {
         val link = link ?: return
         val source = find(id)?.local ?: return
-        change(id) { it.copy(state = Transfer.State.Running, moved = offset) }
+        run(id, offset)
         senders[id] = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -239,7 +359,7 @@ class FileTransfers(
                             val n = input.read(buffer)
                             if (n < 0) break
                             link.sendAndWait(ControlMessage.FileChunk(id), buffer.copyOf(n))
-                            change(id) { it.copy(moved = it.moved + n) }
+                            counts[id]?.let { it.moved += n }
                         }
                     }
                 }

@@ -152,6 +152,8 @@ data class HostInfo(
     val screens: Boolean? = null,
     /** Whether terminals are allowed; missing from hosts before 0.4. */
     val terminal: Boolean? = null,
+    /** Answers [ControlMessage.RequestPreview]; missing from hosts before 0.6. */
+    val previews: Boolean? = null,
 )
 
 /** Which screen a session shows. */
@@ -256,6 +258,10 @@ sealed interface ControlMessage {
     data class FileEnd(val id: String) : ControlMessage
     data class FileDone(val id: String, val path: String) : ControlMessage
     data class FileFailed(val id: String, val message: String) : ControlMessage
+    /** Asks for a picture of what is in a file, [side] pixels at its longest. */
+    data class RequestPreview(val path: String, val side: Int) : ControlMessage
+    /** The attachment is a JPEG, or empty when there is nothing to show. */
+    data class Preview(val path: String, val side: Int) : ControlMessage
 
     // Terminal channel. Positions count the bytes the shell has written since it began.
     data class TerminalOpen(val request: TerminalRequest) : ControlMessage
@@ -337,6 +343,7 @@ internal object ControlCodec {
         is ControlMessage.FileChunk -> case("fileChunk", "id" to s(m.id))
         is ControlMessage.FileEnd -> case("fileEnd", "id" to s(m.id))
         is ControlMessage.FileFailed -> case("fileFailed", "id" to s(m.id), "message" to s(m.message))
+        is ControlMessage.RequestPreview -> case("requestPreview", "path" to s(m.path), "side" to n(m.side))
         is ControlMessage.TerminalOpen -> case("terminalOpen", "_0" to tree(m.request))
         ControlMessage.TerminalInput -> case("terminalInput")
         is ControlMessage.TerminalSeen -> case("terminalSeen", "_0" to n(m.position))
@@ -375,6 +382,7 @@ internal object ControlCodec {
             "fileEnd" -> ControlMessage.FileEnd(text("id"))
             "fileDone" -> ControlMessage.FileDone(text("id"), text("path"))
             "fileFailed" -> ControlMessage.FileFailed(text("id"), text("message"))
+            "preview" -> ControlMessage.Preview(text("path"), value("side").jsonPrimitive.int)
             "terminalOpened" -> ControlMessage.TerminalIsOpen(read(value()))
             "terminalLocked" -> ControlMessage.TerminalLocked(values["_0"]?.jsonPrimitive?.contentOrNull)
             "terminalOutput" -> ControlMessage.TerminalOutput

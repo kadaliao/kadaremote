@@ -63,6 +63,7 @@ import com.kadaliao.kadaremote.core.QualityLevel
 import com.kadaliao.kadaremote.core.Route
 import com.kadaliao.kadaremote.core.SystemAction
 import com.kadaliao.kadaremote.core.VirtualSize
+import com.kadaliao.kadaremote.core.overall
 import com.kadaliao.kadaremote.ui.ActionTile
 import com.kadaliao.kadaremote.ui.Gap
 import com.kadaliao.kadaremote.ui.RouteBadge
@@ -70,6 +71,7 @@ import com.kadaliao.kadaremote.ui.Segments
 import com.kadaliao.kadaremote.ui.Signal
 import com.kadaliao.kadaremote.ui.SwitchRow
 import com.kadaliao.kadaremote.ui.solid
+import com.kadaliao.kadaremote.ui.title
 import java.util.Locale
 
 @Composable
@@ -245,7 +247,7 @@ private fun Transferring(model: DesktopModel) {
         FilledTonalButton({ model.filesOpen = true; model.panelOpen = false }, Modifier.weight(1f)) {
             Icon(Icons.Outlined.Folder, null, Modifier.size(18.dp))
             Gap(8)
-            Text("文件传输", maxLines = 1)
+            Text(model.files.transfers.collectAsState().value.overall.title, maxLines = 1)
         }
     }
     SwitchRow("电脑上复制的内容同步到这里", model.settings.syncsClipboard) { model.settings.syncsClipboard = it }

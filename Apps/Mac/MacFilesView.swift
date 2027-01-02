@@ -10,11 +10,14 @@ struct MacFilesView: View {
     @State private var path = ""
     @State private var selected: Set<String> = []
     @State private var importing = false
+    @State private var looked: RemoteFile?
 
     @State private var search = ""
     @AppStorage("fileSort") private var sort = RemoteSort.recent
 
-    private var entries: [DirectoryListing.Entry] { files.entries(in: path, matching: search, sortedBy: sort) }
+    private var entries: [RemoteFile] { files.entries(in: path, matching: search, sortedBy: sort).map { RemoteFile(path: (path == "/" ? "" : path) + "/" + $0.name, entry: $0) } }
+    /// Selected files, without folders.
+    private var chosen: [RemoteFile] { entries.filter { selected.contains($0.id) && !$0.entry.isDirectory } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,32 +35,30 @@ struct MacFilesView: View {
                 TextField("在这个文件夹里找", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 170)
                 Spacer()
                 Button("发送文件") { importing = true }
-                Button("下载选中的文件") { downloadSelected() }.disabled(!entries.contains { selected.contains($0.id) && !$0.isDirectory })
+                Button("预览") { look() }.disabled(chosen.count != 1).help("看看选中的文件里是什么（空格键）")
+                Button("下载") { downloadSelected() }.disabled(chosen.isEmpty).help("下载选中的文件")
             }
             .padding(12)
             Divider()
             if let error = files.error ?? files.listing?.error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).padding(8) }
-            List(entries, selection: $selected) { e in
-                HStack(spacing: 10) {
-                    Image(systemName: e.isDirectory ? "folder.fill" : "doc").foregroundStyle(e.isDirectory ? Color.accentColor : .secondary).frame(width: 20)
-                    Text(e.name).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    if !e.isDirectory { Text(ByteCountFormatter.string(fromByteCount: e.size, countStyle: .file)).foregroundStyle(.secondary).monospacedDigit() }
-                    Text(e.modified.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary).monospacedDigit().frame(width: 150, alignment: .trailing)
+            List(entries, selection: $selected) { MacRemoteRow(file: $0, files: files) }
+            .contextMenu(forSelectionType: String.self) { ids in
+                let picked = entries.filter { ids.contains($0.id) && !$0.entry.isDirectory }
+                if picked.count == 1, let file = picked.first {
+                    Button("预览") { look(at: file) }
+                    if let url = finished(file) {
+                        Button("打开") { NSWorkspace.shared.open(url) }
+                        Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                    }
                 }
+                if !picked.isEmpty { Button("下载") { for file in picked { files.download(file) } } }
+            } primaryAction: { ids in
+                guard let file = entries.first(where: { ids.contains($0.id) }) else { return }
+                if file.entry.isDirectory { go(file.path) } else if let url = finished(file) { NSWorkspace.shared.open(url) } else { files.download(file) }
             }
-            .contextMenu(forSelectionType: String.self) { _ in Button("下载") { downloadSelected() } } primaryAction: { ids in
-                guard let e = entries.first(where: { ids.contains($0.id) }) else { return }
-                if e.isDirectory { go(full(e)) } else { files.download(full(e), size: e.size) }
-            }
+            .onKeyPress(.space) { look(); return .handled }
             .dropDestination(for: URL.self) { urls, _ in for u in urls { files.upload(u) }; return !urls.isEmpty }
-            if !files.transfers.isEmpty {
-                Divider()
-                ScrollView {
-                    VStack(spacing: 10) { ForEach(files.transfers) { t in TransferRow(transfer: t, retry: { files.retry(t.id) }, cancel: { files.cancel(t.id) }) } }.padding(12)
-                }
-                .frame(height: 150)
-            }
+            MacTransfers(files: files)
             Divider()
             HStack {
                 Text("发送的文件放在对方的“下载”文件夹，下载的文件放在这台 Mac 的“下载”文件夹。").font(.callout).foregroundStyle(.secondary)
@@ -68,10 +69,65 @@ struct MacFilesView: View {
         }
         .frame(width: 700, height: 520)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in for url in (try? result.get()) ?? [] { files.upload(url) } }
+        .sheet(item: $looked) { file in
+            VStack(spacing: 0) {
+                FilePage(file: file, files: files) { NSWorkspace.shared.open($0) }
+                Divider()
+                HStack { Spacer(); Button("关闭") { looked = nil }.keyboardShortcut(.cancelAction) }.padding(12)
+            }
+            .frame(width: 560, height: 520)
+            // As in the Finder, the key that opened it closes it.
+            .onKeyPress(.space) { looked = nil; return .handled }
+        }
         .onAppear { if path.isEmpty { go(home + "/Downloads") } }
     }
 
-    private func full(_ e: DirectoryListing.Entry) -> String { (path == "/" ? "" : path) + "/" + e.name }
-    private func downloadSelected() { for e in entries where selected.contains(e.id) && !e.isDirectory { files.download(full(e), size: e.size) } }
+    private func downloadSelected() { for file in chosen { files.download(file) } }
+    private func look() { if chosen.count == 1, let file = chosen.first { look(at: file) } }
+    private func look(at file: RemoteFile) { looked = file }
+    private func finished(_ file: RemoteFile) -> URL? { files.download(of: file).flatMap { $0.state == .done ? $0.local : nil } }
     private func go(_ to: String) { path = to; selected = []; search = ""; files.list(to) }
+}
+
+/// A view of its own, so that the list above isn't sorted again with every step.
+private struct MacTransfers: View {
+    let files: FileTransfers
+
+    var body: some View {
+        if !files.transfers.isEmpty {
+            Divider()
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(files.transfers) { t in
+                        HStack(spacing: 10) {
+                            TransferRow(transfer: t, retry: { files.retry(t.id) }, cancel: { files.cancel(t.id) })
+                            if t.state == .done, t.direction == .down, let url = t.local {
+                                Button("打开") { NSWorkspace.shared.open(url) }
+                                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            .frame(height: 150)
+        }
+    }
+}
+
+/// Reads the state of its file by itself, for the same reason.
+private struct MacRemoteRow: View {
+    let file: RemoteFile
+    let files: FileTransfers
+
+    var body: some View {
+        HStack(spacing: 10) {
+            FileThumbnail(file: file, files: files, side: 26)
+            Text(file.entry.name).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if !file.entry.isDirectory { Text(bytes(file.entry.size)).foregroundStyle(.secondary).monospacedDigit() }
+            Text(file.entry.modified.formatted(date: .numeric, time: .shortened)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(width: 140, alignment: .trailing)
+            if file.entry.isDirectory { Color.clear.frame(width: 18, height: 18) } else { DownloadButton(file: file, files: files, size: 18) }
+        }
+    }
 }

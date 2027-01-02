@@ -167,7 +167,7 @@ struct DevicePage: View {
             Button { enter() } label: { ScreenPreview(image: session.thumbnail, dimmed: !ready).overlay { overlay(device, session) } }
                 .buttonStyle(.plain).disabled(!ready && !isFailed(session)).accessibilityLabel("进入桌面")
             HStack(spacing: 0) {
-                tile("文件传输", "folder") {
+                FilesTile(files: files) {
                     if files == nil { files = FileTransfers(session: session, store: app.store, identity: app.identity, me: app.me, destination: .downloadsDirectory) }
                     showsFiles = true
                 }

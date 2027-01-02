@@ -73,6 +73,7 @@ import com.kadaliao.kadaremote.AppModel
 import com.kadaliao.kadaremote.core.AppInfo
 import com.kadaliao.kadaremote.core.DevicePreferences
 import com.kadaliao.kadaremote.core.RemoteSession
+import com.kadaliao.kadaremote.core.overall
 import com.kadaliao.kadaremote.core.SavedDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,7 +112,8 @@ fun DevicePage(app: AppModel, id: String, back: (() -> Unit)?) {
                 }
                 Row(Modifier.fillMaxWidth().padding(4.dp, 6.dp).alpha(if (ready) 1f else 0.45f)) {
                     val part = Modifier.weight(1f)
-                    ActionTile("文件传输", Icons.Outlined.Folder, part, enabled = ready) { showsFiles = true }
+                    val moving = open.files.transfers.collectAsState().value.overall
+                    ActionTile(moving.title, Icons.Outlined.Folder, part, active = moving != null, enabled = ready) { showsFiles = true }
                     if (info?.terminal != null) ActionTile("终端", Icons.Outlined.Terminal, part, enabled = ready) { app.openTerminal(id) }
                     ActionTile("观看模式", Icons.Outlined.SmartDisplay, part, enabled = ready) { app.enterDesktop(id, toWatch = true) }
                     ActionTile("虚拟屏幕", Icons.Outlined.AddToQueue, part, preferences.virtual, ready) { session.change { it.copy(virtual = !it.virtual) } }

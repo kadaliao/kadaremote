@@ -2,7 +2,7 @@
 import Foundation
 import KadaCore
 
-/// Serves one file connection: browsing, uploads into Downloads, downloads.
+/// Serves one file connection: browsing, pictures of files, uploads into Downloads, downloads.
 actor FileChannel {
     private struct Upload {
         var handle: FileHandle
@@ -34,6 +34,8 @@ actor FileChannel {
         case .fileEnd(let id): finish(id)
         case .downloadBegin(let id, let path, let offset):
             downloads[id] = Task { [link] in await Self.send(id: id, path: path, offset: offset, over: link) }
+        case .requestPreview(let path, let side):
+            Task { [link] in link.send(.preview(path: path, side: side), attachment: await FilePicture.jpeg(of: path, side: side) ?? Data()) }
         case .fileFailed(let id, _):
             downloads.removeValue(forKey: id)?.cancel()
             if let upload = uploads.removeValue(forKey: id) {

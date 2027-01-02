@@ -68,6 +68,7 @@ enum class Haptic { Hold, Light, Key }
 class DesktopModel(private val context: Context, app: AppModel, open: AppModel.Session, private val opensToWatch: Boolean) : Typist {
     val session: RemoteSession = open.remote
     val video = open.video
+    val files = open.files
     val settings: AppSettings = app.settings
     val isPhone = app.isPhone
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

@@ -66,6 +66,10 @@ public enum ControlMessage: Codable, Sendable {
     case fileEnd(id: String)
     case fileDone(id: String, path: String)
     case fileFailed(id: String, message: String)
+    /// Asks for a picture of what is in a file, `side` pixels at its longest.
+    case requestPreview(path: String, side: Int)
+    /// The attachment is a JPEG, or empty when there is nothing to show.
+    case preview(path: String, side: Int)
 
     // Terminal channel. Positions count the bytes the shell has written since it began.
     case terminalOpen(TerminalRequest)
@@ -218,15 +222,18 @@ public struct HostInfo: Codable, Sendable, Equatable {
     public var terminal: Bool?
     /// Whether ports may be mapped; missing from hosts before 0.5.
     public var ports: Bool?
+    /// Answers `requestPreview`; missing from hosts before 0.6.
+    public var previews: Bool?
 
     public init(name: String, model: String, os: String, appVersion: String, addresses: [String], macs: [String],
                 displays: [DisplayInfo], canCapture: Bool, canControl: Bool, canCreateDisplay: Bool,
-                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil, terminal: Bool? = nil, ports: Bool? = nil) {
+                peers: [TailnetPeer], home: String, touch: Bool? = nil, screens: Bool? = nil, terminal: Bool? = nil, ports: Bool? = nil,
+                previews: Bool? = nil) {
         self.name = name; self.model = model; self.os = os; self.appVersion = appVersion
         self.addresses = addresses; self.macs = macs; self.displays = displays
         self.canCapture = canCapture; self.canControl = canControl
         self.canCreateDisplay = canCreateDisplay; self.peers = peers; self.home = home; self.touch = touch; self.screens = screens
-        self.terminal = terminal; self.ports = ports
+        self.terminal = terminal; self.ports = ports; self.previews = previews
     }
 }
 

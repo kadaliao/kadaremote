@@ -241,7 +241,7 @@ private struct DesktopToolbar: ToolbarContent {
                 if let route = session.route { Text(route.detail) }
                 Text("\(session.stats.width)×\(session.stats.height)，\(String(format: "%.1f", Double(session.stats.kbps) / 1000)) Mbps，丢包 \(String(format: "%.1f", Double(session.stats.lossPermille) / 10))%")
             }
-            Button("文件传输", systemImage: "folder") { model.showsFiles = true }
+            Button(model.files.title, systemImage: "folder") { model.showsFiles = true }
         }
     }
 }

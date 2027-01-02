@@ -20,7 +20,7 @@ struct DesktopScreen: View {
             if session.stream == .interrupted { reconnecting }
             if model.pointerMode == .pointer, model.showsMouseButtons, model.keyboard == nil { MouseButtons(model: model) }
             if model.keyboard == .full || model.keyboard == .shortcuts { OwnKeyboard(model: model).transition(.move(edge: .bottom)) }
-            ControlOverlay(model: model, close: leave)
+            ControlOverlay(model: model, files: files, close: leave)
             if let toast = model.toast { banner(toast, symbol: nil) }
             if session.screenLocked, session.stream == .live, model.keyboard == nil, !model.panelOpen { lockedHint }
         }
@@ -109,6 +109,7 @@ struct DesktopScreen: View {
 /// The draggable ball and the panel it opens.
 struct ControlOverlay: View {
     @Bindable var model: DesktopModel
+    let files: FileTransfers
     let close: () -> Void
     /// Distance from the top as a share of the height, and which edge it sticks to.
     @AppStorage("ballHeight") private var height = 0.32
@@ -122,7 +123,7 @@ struct ControlOverlay: View {
             let at = CGPoint(x: onRight ? g.size.width - 30 : 30, y: min(max(height * g.size.height, 40), g.size.height - 40))
             if model.panelOpen {
                 Color.black.opacity(0.001).onTapGesture { model.panelOpen = false }.ignoresSafeArea()
-                ControlPanel(model: model, close: close)
+                ControlPanel(model: model, files: files, close: close)
                     .frame(width: portrait ? nil : min(380, g.size.width * 0.5))
                     .frame(maxHeight: portrait ? g.size.height * 0.62 : g.size.height - 16)
                     .padding(8)
@@ -214,6 +215,7 @@ private struct MouseButtons: View {
 
 struct ControlPanel: View {
     @Bindable var model: DesktopModel
+    let files: FileTransfers
     let close: () -> Void
     private var session: RemoteSession { model.session }
 
@@ -416,7 +418,7 @@ struct ControlPanel: View {
             .buttonBorderShape(.capsule)
             Text("粘贴到电脑").font(.subheadline)
             Spacer()
-            Button { model.filesOpen = true; model.panelOpen = false } label: { Label("文件传输", systemImage: "folder") }.buttonStyle(.bordered).font(.subheadline)
+            Button { model.filesOpen = true; model.panelOpen = false } label: { Label(files.title, systemImage: "folder").monospacedDigit() }.buttonStyle(.bordered).font(.subheadline)
         }
         Toggle("电脑上复制的内容同步到这里", isOn: $model.syncsClipboard).font(.subheadline)
     }
